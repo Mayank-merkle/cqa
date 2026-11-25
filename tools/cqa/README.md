@@ -75,8 +75,12 @@ These feed the AI passes, run in this order inside Claude Code:
    `rules` field is how a project's own stated conventions ("API routes must
    validate input with zod") get actively checked by Discovery, not just
    used to dismiss false positives.
-3. **`DISCOVERY.md`** — per-unit semantic read → `merge-discovery.ts` →
-   `.claude/cqa/discovery-findings.json`.
+3. **`FILE_REVIEW.md`** — every file reviewed individually, in isolation
+   (batches of ~8 files per subagent, from `prepare-file-review.ts`) →
+   `.claude/cqa/files/<batchId>.findings.json`.
+   **`DISCOVERY.md`** — per-unit semantic read, focused on how a unit's files
+   interact → `merge-discovery.ts` (merges both, per-file wins on a
+   file/line/dimension collision) → `.claude/cqa/discovery-findings.json`.
 4. **`JUDGMENT.md`** (static candidates) and **`DISCOVERY_JUDGMENT.md`**
    (semantic findings) — both confirm/reject passes →
    `.claude/cqa/findings.json` / `.claude/cqa/discovery-findings.judged.json`.

@@ -1,5 +1,7 @@
 # CQA Discovery Pass — Pass 1 of the AI scan (run inside Claude Code)
 
+(Pass 0, `FILE_REVIEW.md`, runs first and reviews each file individually.)
+
 This is where the AI *finds* things the tools can't express. It runs over the
 bounded work units the driver already produced, one unit per subagent.
 
@@ -91,6 +93,13 @@ separate passes — run exactly one per unit, matching its stack.
   downstream services
 - Deprecated-by-version CDK/AWS SDK v2 vs v3 API usage for the versions this
   repo runs
+
+A per-file pass (`FILE_REVIEW.md`) already reviewed every file in this unit on
+its own. Spend this pass on what only shows up when the unit's files are read
+**together** — how they call each other, shared state, inconsistent handling of
+the same concern across files, contract mismatches, data flow through the unit.
+Don't go looking for single-file problems again; if you happen to see one the
+file pass clearly missed, report it, but it isn't the goal here.
 
 Rules:
 - Anchor EVERY finding to a real `file` + `line` with the verbatim line as

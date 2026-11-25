@@ -110,10 +110,11 @@ function severityBadge(severity: Severity): string {
   return `<span class="badge ${SEVERITY_CLASS[severity]}">${esc(severity)}</span>`;
 }
 
-// 'discovery' = per-unit AI semantic read; 'reconciliation' = AI cross-unit review.
+// 'file-review' = per-file AI read; 'discovery' = per-unit AI semantic read;
+// 'reconciliation' = AI cross-unit review.
 // Everything else (regex/eslint/npm-audit/graph) is deterministic tooling.
 function isAiFound(f: JudgedFinding): boolean {
-  return f.collector === 'discovery' || f.collector === 'reconciliation';
+  return f.collector === 'file-review' || f.collector === 'discovery' || f.collector === 'reconciliation';
 }
 
 function sourceBadge(f: JudgedFinding): string {

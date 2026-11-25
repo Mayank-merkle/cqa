@@ -10,12 +10,12 @@ You are running the complete CQA pipeline from scratch against **the user's curr
 
 **Critical operational rule — read this before dispatching anything:** when you dispatch your own subagents for a batch (discovery units, discovery-judgment batches, reconciliation), send all of that batch's `Agent` calls together in **one message, in the foreground** (i.e. do not pass `run_in_background: true`, and do not use the `Monitor` tool or any background-wait-and-poll pattern on your own dispatched children). Foreground calls sent together in one message run concurrently and return their results directly in that same tool round. Using background dispatch + waiting on your own subagents has been observed to repeatedly trigger a harness handback mid-task, stalling progress across many turns for no benefit. Keep each batch to a handful of agents (roughly 6-10) rather than firing all of them at once.
 
-**Budget cap — $100 per full run, never a reason to bail:** this run has a hard spend cap of **$100** (blended at the Step 10 pricing table's $3.6/MTok rate, i.e. roughly 27.8M total tokens). After *every* subagent batch you dispatch in Steps 4, 6, 7, and 9, add that batch's `subagent_tokens` to a running total you keep for the whole run, and convert it to an estimated dollar figure (`runningTokens * 3.6 / 1e6`). The moment that running estimate reaches $100:
+**Budget cap — $100 per full run, never a reason to bail:** this run has a hard spend cap of **$100** (blended at the Step 10 pricing table's $3.6/MTok rate, i.e. roughly 27.8M total tokens). After *every* subagent batch you dispatch in Steps 3.7, 4, 6, 7, and 9, add that batch's `subagent_tokens` to a running total you keep for the whole run, and convert it to an estimated dollar figure (`runningTokens * 3.6 / 1e6`). The moment that running estimate reaches $100:
 - **Stop dispatching any further subagent batches** — for the rest of the pipeline, not just the current stage (e.g. if the cap is hit partway through Reconciliation, also skip any Discovery/Discovery-judgment/Refutation batches that hadn't been dispatched yet, if the stages are still pending; if they already ran, their results stand).
 - **Do not stop the pipeline.** Every remaining deterministic step still runs on whatever was actually collected: run the `merge-*.ts` / `apply-*.ts` script for every stage as normal (a stage with zero dispatched batches simply merges an empty result — that's a legitimate, honest partial output, same principle as the existing "empty array is a legitimate result" rule in Step 7), then proceed through Steps 10, 11, and 12 unconditionally. The deliverable is always a complete, valid `report.html` — on a partial scan if the cap was hit, never no report at all.
 - **Disclose it, loudly, in both places that need it:** record it in `cost.json`'s `budget` field (shape in Step 10) with which stage dispatch stopped at and what was skipped, and say it plainly in your final summary to the user (don't bury it) — per the existing Step 7 principle that a reduced scope must be an explicit, disclosed choice, never a silent partial pass presented as complete.
 
-**Status reporting — keep this table visible throughout the run, not just at the end:** this is a long, mostly-silent task from the user's point of view otherwise. Print the table below to the chat once you reach Step 2 (fill in `Work units` once `manifest.json` exists), then **re-print the full table** (not a diff, not a single line) every time a step or sub-stage completes — after Steps 0, 1, 2, 3, 3.5, 4, 5, 6, each major milestone within Step 7 (e.g. every ~25% of target groups processed, not every single batch — Reconciliation can be 25-40+ batches and reprinting on every one would flood the chat), 7.5, 8, 9, 10, 11, and 12. Status values: `⏳ pending`, `🔄 in progress` (with a short detail, e.g. `batch 12/31`), `✅ done` (with a one-line result metric), `⏭️ skipped` (with the reason — only legitimate for 3.5 and 7.5 when there's genuinely nothing to summarize/check). Always include the running budget line underneath.
+**Status reporting — keep this table visible throughout the run, not just at the end:** this is a long, mostly-silent task from the user's point of view otherwise. Print the table below to the chat once you reach Step 2 (fill in `Work units` once `manifest.json` exists), then **re-print the full table** (not a diff, not a single line) every time a step or sub-stage completes — after Steps 0, 1, 2, 3, 3.5, 3.7, 4, 5, 6, each major milestone within Step 7 (e.g. every ~25% of target groups processed, not every single batch — Reconciliation can be 25-40+ batches and reprinting on every one would flood the chat), 7.5, 8, 9, 10, 11, and 12. Status values: `⏳ pending`, `🔄 in progress` (with a short detail, e.g. `batch 12/31`), `✅ done` (with a one-line result metric), `⏭️ skipped` (with the reason — only legitimate for 3.5 and 7.5 when there's genuinely nothing to summarize/check). Always include the running budget line underneath.
 
 ```
 | Step | Status | Detail |
@@ -25,7 +25,8 @@ You are running the complete CQA pipeline from scratch against **the user's curr
 | 2. Deterministic scan | ⏳ | |
 | 3. Version brief | ⏳ | |
 | 3.5. Project docs brief | ⏳ | |
-| 4. Discovery | ⏳ | |
+| 3.7. File review (per file) | ⏳ | |
+| 4. Discovery (per unit) | ⏳ | |
 | 5. Static judgment | ⏳ | |
 | 6. Discovery-judgment | ⏳ | |
 | 7. Reconciliation | ⏳ | |
@@ -69,11 +70,19 @@ Run: `npx tsx "${CLAUDE_PLUGIN_ROOT}/tools/cqa/prepare-docs-brief.ts" "${CLAUDE_
 
 Follow `${CLAUDE_PLUGIN_ROOT}/tools/cqa/PROJECT_DOCS_BRIEF.md` exactly: skim the discovered markdown files in the user's own project, read and summarize the ones with real operational/architectural content, tag each with the file patterns it's relevant to, write `${CLAUDE_PROJECT_DIR}/.claude/cqa/project-docs-brief.json`. This exists for two reasons: a project's own docs explain *why* a pattern is built the way it is — e.g. a documented multi-query fan-out workaround for a CMS response-size limit — which the discovery pass needs to avoid misreading a deliberate design as a bug (the `summary` field); and a project's own docs, especially a root `CLAUDE.md`, often state explicit house rules ("API routes must validate input with zod") that the discovery pass should actively check for violations of (the `rules` field). **Always read the target repo's root `CLAUDE.md` if one exists** — it's the project's canonical AI-facing instruction file and the highest-confidence source of house rules, never skip it as "generic." Don't skip this step even if nothing is worth summarizing; write the file with empty `entries` either way.
 
+## Step 3.7 — File review pass (every file, individually)
+
+Run: `npx tsx "${CLAUDE_PLUGIN_ROOT}/tools/cqa/prepare-file-review.ts" "${CLAUDE_PROJECT_DIR}"` → `file-review-input.json` (a fixed list of batches of ~8 files; pass a number as a second argument to change the batch size).
+
+Follow `${CLAUDE_PLUGIN_ROOT}/tools/cqa/FILE_REVIEW.md`'s orchestration exactly: for each batch, extract the matching version-brief and project-docs-brief entries, then dispatch one subagent per batch with the "Per-batch task" from that doc, **model sonnet, foreground, batched ~6-10 at a time per the operational rule above**. Each subagent reviews every file in its batch in isolation (no cross-file reasoning — that's Steps 4 and 7) and writes `${CLAUDE_PROJECT_DIR}/.claude/cqa/files/<batchId>.findings.json`, listing every file in `reviewed`. Hard rule: subagents must not spawn further subagents, and you must not exceed the batch list.
+
+Afterwards, diff the union of every batch's `reviewed` against the files in `file-review-input.json` — any file missing from `reviewed` was silently skipped; re-dispatch that batch before moving on. Findings from this step are merged by Step 4's `merge-discovery.ts` and go through Step 6's discovery-judgment with everything else.
+
 ## Step 4 — Discovery pass (per work unit)
 
 Follow `${CLAUDE_PLUGIN_ROOT}/tools/cqa/DISCOVERY.md`'s orchestration exactly, reading work units from the project's `manifest.json`. For each work unit, extract the matching version-brief entries AND any project-docs-brief entries whose `relevantTo` patterns match the unit's files, then dispatch one subagent per unit with the "Per-unit task" from that doc, **model sonnet, foreground, batched ~6-10 at a time per the operational rule above**. Each writes `${CLAUDE_PROJECT_DIR}/.claude/cqa/units/<unitId>.findings.json`. Hard rule from the doc: subagents must not spawn further subagents, and you must not exceed the fixed work-unit list.
 
-Then: `npx tsx "${CLAUDE_PLUGIN_ROOT}/tools/cqa/merge-discovery.ts" "${CLAUDE_PROJECT_DIR}"` → `discovery-findings.json` + `unit-summaries.json`.
+Then: `npx tsx "${CLAUDE_PLUGIN_ROOT}/tools/cqa/merge-discovery.ts" "${CLAUDE_PROJECT_DIR}"` → `discovery-findings.json` + `unit-summaries.json`. This merges Step 3.7's per-file findings with this step's per-unit findings; the per-file finding wins when both land on the same file, line and dimension.
 
 ## Step 5 — Static judgment (small, no subagents needed)
 
