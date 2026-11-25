@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildRows, budgetLine, emptyState, renderTable } from '../status';
+import { buildRows, buildTasks, budgetLine, emptyState, renderTable } from '../status';
 
 let dir: string;
 const put = (rel: string, data: unknown) => {
@@ -70,6 +70,45 @@ describe('buildRows', () => {
     expect(row('12', state).mark).toBe('✅');
     // A note only shows on the step currently in progress (step 3 here), not on later pending ones.
     expect(row('7', state).detail).toBe('');
+  });
+});
+
+describe('buildTasks', () => {
+  const tasks = () => buildTasks(buildRows(dir));
+
+  it('fits the task-list item cap and always has exactly one in_progress item mid-run', () => {
+    put('manifest.json', { stack: 's', workUnits: [{ id: 'u1' }] });
+    const t = tasks();
+    expect(t.length).toBeLessThanOrEqual(12);
+    expect(t.filter((x) => x.status === 'in_progress')).toHaveLength(1);
+  });
+
+  it('carries live progress in the item text so a long stage visibly advances', () => {
+    put('manifest.json', { stack: 's', workUnits: [{ id: 'u1' }] });
+    put('version-brief.json', {});
+    put('project-docs-brief.json', {});
+    put('file-review-input.json', { fileCount: 16, batches: [{ batchId: 'a' }, { batchId: 'b' }] });
+    put('files/a.findings.json', { reviewed: Array(8).fill('f'), findings: [] });
+    const t = tasks();
+    const fr = t.find((x) => x.content.startsWith('File review'))!;
+    expect(fr.status).toBe('in_progress');
+    expect(fr.content).toBe('File review (every file) — batch 1/2, 8/16 files reviewed');
+    expect(t.find((x) => x.content.startsWith('Version'))!.status).toBe('completed');
+    expect(t.find((x) => x.content.startsWith('Discovery'))!.status).toBe('pending');
+  });
+
+  it('marks a grouped item in_progress when only some of its steps are done', () => {
+    put('manifest.json', { stack: 's', workUnits: [] });
+    put('version-brief.json', {});
+    const brief = tasks().find((x) => x.content.startsWith('Version'))!;
+    expect(brief.status).toBe('in_progress');
+  });
+
+  it('never reports two in_progress items even when later steps show progress', () => {
+    put('manifest.json', { stack: 's', workUnits: [{ id: 'u1' }, { id: 'u2' }] });
+    put('units/u1.findings.json', {});
+    put('discovery-judgment-input.json', [1, 2, 3]);
+    expect(tasks().filter((x) => x.status === 'in_progress')).toHaveLength(1);
   });
 });
 

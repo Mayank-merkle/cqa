@@ -7,7 +7,8 @@ import { join } from 'node:path';
 // compaction, a restart, or a long stretch of subagent batches.
 //
 //   status.ts <repo>                         print the table (also writes status.md)
-//   status.ts <repo> tokens <n>              add n subagent tokens to the running budget total
+//   status.ts <repo> tasks                   print the task-list items (JSON) for the session's task tool
+//   status.ts <repo> tokens <n>             add n subagent tokens to the running budget total
 //   status.ts <repo> cap <usd>               set the budget cap (default 100)
 //   status.ts <repo> note <step> <text>      progress detail for a step with no per-batch output
 //   status.ts <repo> done <step> [detail]    mark a step with no output file done (0, 1, 12)
@@ -176,6 +177,55 @@ export function renderTable(rows: Row[], state: StatusState): string {
   return `${lines.join('\n')}\n\n${budgetLine(state)}\n`;
 }
 
+// The end user's task list (the checklist Claude Code / the desktop app pins
+// under the conversation) has a small item cap, so the 16 pipeline steps are
+// grouped into 11 items. Each item's text carries the live progress detail, so
+// a long stage visibly advances instead of showing one frozen spinner.
+const TASK_GROUPS: { name: string; steps: string[] }[] = [
+  { name: 'Backup, driver scan', steps: ['0', '1', '2'] },
+  { name: 'Version + project-docs briefs', steps: ['3', '3.5'] },
+  { name: 'File review (every file)', steps: ['3.7'] },
+  { name: 'Discovery (per unit)', steps: ['4'] },
+  { name: 'Judgment passes', steps: ['5', '6'] },
+  { name: 'Reconciliation (cross-unit)', steps: ['7'] },
+  { name: 'Storybook coverage', steps: ['7.5'] },
+  { name: 'Holistic synthesis', steps: ['8'] },
+  { name: 'Refutation', steps: ['9'] },
+  { name: 'Cost, score, report', steps: ['10', '11'] },
+  { name: 'Verify + summary', steps: ['12'] },
+];
+
+export interface Task {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+export function buildTasks(rows: Row[]): Task[] {
+  const byStep = new Map(rows.map((r) => [r.step, r]));
+  let current = false; // the task list wants exactly one in_progress item
+  return TASK_GROUPS.map(({ name, steps }) => {
+    const members = steps.map((s) => byStep.get(s)!);
+    const finished = (r: Row) => r.mark === '✅' || r.mark === '⏭️';
+    const active = members.filter((r) => r.mark === '🔄');
+    let status: Task['status'];
+    let detail = '';
+    if (members.every(finished)) {
+      status = 'completed';
+      if (members.length === 1) detail = members[0].detail;
+    } else if (active.length || members.some(finished)) {
+      status = 'in_progress';
+      detail = active.map((r) => r.detail).filter(Boolean).join('; ');
+    } else {
+      status = 'pending';
+    }
+    if (status === 'in_progress') {
+      if (current) status = 'pending';
+      else current = true;
+    }
+    return { content: detail ? `${name} — ${detail}` : name, status };
+  });
+}
+
 function loadState(dir: string): StatusState {
   return { ...emptyState(), ...(readJSON(join(dir, 'status.json')) ?? {}) };
 }
@@ -219,6 +269,10 @@ function main() {
   } else if (cmd === 'skip') {
     needStep();
     state.skipped[a] = rest.join(' ') || 'skipped';
+  } else if (cmd === 'tasks') {
+    // Read-only: JSON for the session's task-list tool, same data as the table.
+    console.log(JSON.stringify(buildTasks(buildRows(dir, state)), null, 2));
+    return;
   } else if (cmd !== undefined) {
     console.error(`[cqa] unknown subcommand "${cmd}"`);
     process.exit(1);
