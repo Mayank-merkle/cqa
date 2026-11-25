@@ -110,6 +110,75 @@ into a client-facing report:
    Storybook prop gaps → `.claude/cqa/report.html`. Run:
    `npx tsx tools/cqa/report.ts`.
 
+## Stack adapters
+
+`config.ts`'s `adapters` registry (first `detect()` match wins):
+
+| id | detected by | notes |
+|---|---|---|
+| `next-contentful` | `next` dependency | `src/`, alias `@/`, full eslint + Jest coverage |
+| `aws-lambda-cdk` | `cdk.json` / CDK or Lambda deps / CDK ancestor | per-service; fleet mode |
+| `aem-eds` | `scripts/aem.js` + `blocks/` (or `head.html`) | AEM Edge Delivery Services / xwalk sites |
+
+**`aem-eds`** specifics: plain-JS ES modules, no `src/`, no tsconfig.
+Blocks are loaded by a *computed* `import()` that static analysis can't follow,
+so every `blocks/<n>/<n>.js` (plus `scripts/{scripts,delayed,editor-support*}.js`,
+`ue/scripts/ue.js`, Sidekick plugins) is declared an entry point — otherwise
+every block would be reported as an orphan. Vendored code (`scripts/aem.js`,
+`*.min.js`) and migration tooling (`tools/importer`, `page-migrations`) are
+excluded with a recorded reason and listed under `notMeasured`. eslint runs
+with the project's own flat config via `npx --no-install` (a checkout without
+`node_modules` records a skipped collector rather than downloading an unpinned
+eslint), with `linebreak-style` off so CRLF Windows checkouts don't drown the
+report. npm audit runs `--omit=dev` (EDS projects ship zero runtime deps).
+CSS, Universal Editor models, and PageSpeed are **not** measured. A fleet of
+EDS sites (e.g. `C:\lundbeck`) runs in monorepo mode; `duplication.ts` is
+especially useful there because sites forked from one boilerplate share blocks.
+
+## Monorepo / fleet mode
+
+A target with no root `package.json` (a collection of independently-
+deployable services, e.g. a fleet of Lambda/CDK packages) is driven by
+`monorepo.ts` instead of the single-package path in `index.ts`'s `main()` —
+`commands/run-cqa.md`'s "Monorepo mode" section is the authoritative
+orchestration doc. Two things exist only in this mode, both running across
+**every** discovered workspace (adapter-matched or not — a workspace with no
+matching adapter still gets these two, just not the full AI pipeline):
+
+- **`duplication.ts`** — shingled/hashed near-duplicate code-block detection.
+  Works for a single workspace too (closes the `notMeasured: 'Exact
+  duplication %'` gap every `AdapterConfig` has always had), but its real
+  value in monorepo mode is cross-service: the same block of logic
+  re-implemented in two unrelated Lambda packages.
+- **`cross-service.ts`** — heuristic coupling detection for services that
+  don't talk via TypeScript imports (the compiler-based `graph.ts` is
+  correctly blind to this — each workspace is its own separate
+  `ts.createProgram`): CDK cross-stack `exportName`/`Fn.importValue` pairs,
+  two services independently referencing the same SSM/DynamoDB/SQS/SNS/
+  EventBridge resource name, and a CDK stack's `NodejsFunction` `entry:`
+  path resolving to a sibling lambda workspace.
+
+`monorepo.ts` also aggregates two fleet-level rollups from data each
+workspace's own run already produces (no new detection logic): dependency/
+runtime version drift across the fleet, and a per-workspace posture summary
+(candidate counts by dimension, test coverage %). Everything is written to
+`system-manifest.json`; `prepare-system-holistic.ts` + `SYSTEM_HOLISTIC.md`
+(the fleet-scale counterpart to the per-workspace `HOLISTIC.md`) synthesize
+it into a narrative, and `system-report.ts` renders the fleet-level
+`report.html`, linking out to each fully-reviewed workspace's own report.
+
+**Per-file review in monorepo mode.** Every workspace runs the per-file pass
+(Step 3.7), adapter-matched or not. `system-manifest.json` records
+`fileReviewFiles` / `fileReviewBatches` per workspace so the Phase A budget
+checkpoint can price it, and the fleet report shows files reviewed vs. planned
+(read from each workspace's `files/*.findings.json`) so a partial pass is
+visible. Adapter-matched workspaces then go on through judgment, scoring and
+their own report. Workspaces with no matching adapter get a minimal
+`stack: "generic"` manifest (one work unit holding all their files, written by
+`monorepo.ts`) so the same pass can run, and stop there: their findings are
+**unjudged** and unscored, shown in a separate fleet-report section and passed
+to the system-holistic pass as `unmatchedFileFindings`.
+
 ## Extending it
 
 - **More collectors:** add to `collectors.ts` (e.g. Snyk `snyk test --json`).
@@ -126,7 +195,17 @@ into a client-facing report:
   `clusterFiles` keeps this to the rare feature area rather than most of the
   codebase, but when it happens the import that got split across units is
   recorded as a cross-cluster edge, so the reconciliation pass still covers it.
-- Cross-collector dedupe is light (one known overlap handled); full semantic
-  dedupe is the judgment pass's job — it won't confirm the same issue twice.
+- Cross-collector dedupe covers a declarative allowlist of known regex/eslint
+  rule overlaps (`collectors.ts`'s `KNOWN_OVERLAPS`), not every possible
+  overlap; full semantic dedupe is the judgment pass's job either way — it
+  won't confirm the same issue twice even for an overlap not on that list.
 - eslint output can be high-volume; curating it to a client-appropriate set is
   the judgment pass's job, not the driver's.
+- `duplication.ts` is exact/near-exact text matching (post-normalization),
+  not semantic/renamed-identifier matching — a copy-pasted-then-renamed block
+  won't be caught. It also reports N-way duplicates (the same block in 3+
+  locations) as separate pairwise blocks rather than one unified block.
+- `cross-service.ts` is heuristic: a shared literal string (an SSM path, a
+  table name) could coincidentally match across two genuinely unrelated
+  services. Candidates, not verified architecture — same trust model as
+  every other collector.

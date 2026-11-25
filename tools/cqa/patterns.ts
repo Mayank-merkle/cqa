@@ -301,6 +301,103 @@ export const rules: PatternRule[] = [
     source: 'pattern',
     stacks: ['aws-lambda-cdk'],
   },
+  {
+    id: 'aws.stateful-resource-config-check',
+    category: 'Stateful resource — verify removal policy / backup config',
+    dimension: 'Reliability',
+    severity: 'Medium',
+    // A single line can only ever flag the construct's declaration, not prove
+    // the absence of a nearby `removalPolicy`/`pointInTimeRecovery` prop a few
+    // lines down in its options block — that's exactly why this is a
+    // CANDIDATE for the judgment pass (which is given +/- a few lines of
+    // surrounding context) to confirm or dismiss, not a direct "missing"
+    // detection a line-regex structurally cannot make.
+    regex: /\bnew\s+(dynamodb\.Table|s3\.Bucket)\s*\(/,
+    description: 'A stateful resource (DynamoDB table / S3 bucket) construct — check the surrounding options block for an explicit removalPolicy (default DESTROY-on-replace for some constructs is a data-loss risk in prod) and, for a DynamoDB table, pointInTimeRecovery.',
+    suggestedFix: 'Set `removalPolicy: RemovalPolicy.RETAIN` for production stateful resources, and `pointInTimeRecovery: true` on DynamoDB tables holding data worth restoring.',
+    source: 'pattern',
+    stacks: ['aws-lambda-cdk'],
+  },
+  {
+    id: 'aws.legacy-aws-sdk-v2',
+    category: 'Legacy aws-sdk (v2) import',
+    dimension: 'Maintainability',
+    severity: 'Medium',
+    regex: /require\(\s*['"]aws-sdk['"]\s*\)|from\s+['"]aws-sdk['"]/,
+    description: 'aws-sdk v2 is in maintenance mode, bundles the entire SDK surface (slower cold starts), and lacks v3’s modular per-service clients.',
+    suggestedFix: 'Migrate to the modular `@aws-sdk/client-*` v3 packages for the specific services actually used.',
+    source: 'pattern',
+    stacks: ['aws-lambda-cdk'],
+  },
+  // --- AEM Edge Delivery Services ---
+  // Grounded in the projects' own AGENTS.md hard constraints (no build step,
+  // `.js` in every import, no eval, WCAG AA, no hard-coded environments).
+  {
+    id: 'aem.import-missing-extension',
+    category: 'Relative import without .js extension',
+    dimension: 'Reliability',
+    severity: 'High',
+    regex: /(?:\bfrom|\bimport)\s*\(?\s*['"]\.{1,2}\/[^'"]*(?<!\.m?js|\.json|\.css)['"]/,
+    description: 'EDS ships native ES modules with no bundler, so the browser requests the specifier verbatim — an extensionless relative import 404s at runtime (and fails the project’s own import/extensions lint rule).',
+    suggestedFix: 'Add the explicit extension: `import { foo } from "./bar.js";`.',
+    source: 'pattern',
+    stacks: ['aem-eds'],
+  },
+  {
+    id: 'aem.document-write',
+    category: 'document.write usage',
+    dimension: 'Performance',
+    severity: 'High',
+    regex: /\bdocument\.write(ln)?\s*\(/,
+    description: 'document.write blocks parsing, breaks the eager/lazy/delayed loading phases EDS relies on for a 100 PageSpeed score, and is an injection vector.',
+    suggestedFix: 'Create elements with the DOM API and append them (or load the script from delayed.js).',
+    source: 'pattern',
+    stacks: ['aem-eds'],
+  },
+  {
+    id: 'aem.hardcoded-env-host',
+    category: 'Hardcoded .aem.page / .aem.live host',
+    dimension: 'Maintainability',
+    severity: 'Medium',
+    regex: /['"`]https?:\/\/[^'"`\s]*\.(aem|hlx)\.(page|live)\b/,
+    description: 'A literal preview/live hostname pins the code to one branch/environment, so the same code behaves differently (or breaks) when promoted between preview, live and a custom domain.',
+    suggestedFix: 'Use a relative path, `window.location.origin`, or `window.hlx.codeBasePath`; take environment hosts from site config.',
+    source: 'pattern',
+    stacks: ['aem-eds'],
+  },
+  {
+    id: 'aem.target-blank-no-noopener',
+    category: 'target="_blank" without rel="noopener"',
+    dimension: 'Security',
+    severity: 'Low',
+    regex: /target(?:\s*=\s*|\s*:\s*|\s*',\s*)['"]_blank['"](?!.*noopener)/,
+    description: 'A link opened with target=_blank gives the new page a window.opener handle; without rel=noopener a compromised or third-party destination can navigate the opener (reverse tabnabbing). The `rel` may be set on a nearby line, so the judgment pass must check.',
+    suggestedFix: 'Set `rel="noopener noreferrer"` alongside target=_blank.',
+    source: 'pattern',
+    stacks: ['aem-eds'],
+  },
+  {
+    id: 'aem.postmessage-wildcard-origin',
+    category: 'postMessage with "*" target origin',
+    dimension: 'Security',
+    severity: 'Medium',
+    regex: /\bpostMessage\s*\([^)]*,\s*['"]\*['"]\s*\)/,
+    description: 'postMessage to "*" delivers the payload to whatever origin currently occupies the target window, which can leak data if the frame is navigated.',
+    suggestedFix: 'Pass the exact expected origin as targetOrigin, and validate `event.origin` on the receiving side.',
+    source: 'pattern',
+    stacks: ['aem-eds'],
+  },
+  {
+    id: 'aem.addeventlistener-no-passive-scroll',
+    category: 'Scroll/touch listener without passive option',
+    dimension: 'Performance',
+    severity: 'Low',
+    regex: /addEventListener\s*\(\s*['"](scroll|touchstart|touchmove|wheel)['"]\s*,\s*[^,)]+\)/,
+    description: 'A scroll/touch/wheel listener registered without `{ passive: true }` can block scrolling while the handler runs, hurting INP on a project that targets a 100 PageSpeed score. Only a problem if the handler never calls preventDefault.',
+    suggestedFix: 'Register with `{ passive: true }` unless the handler needs preventDefault.',
+    source: 'pattern',
+    stacks: ['aem-eds'],
+  },
 ];
 
 export default rules;

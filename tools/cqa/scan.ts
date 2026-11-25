@@ -67,6 +67,7 @@ export function scan(
       dimension: rule.dimension,
       severity: rule.severity,
       source: rule.source,
+      collector: 'regex',
       occurrences: ev.length,
       evidence: ev.slice(0, MAX_EVIDENCE),
       description: rule.description,

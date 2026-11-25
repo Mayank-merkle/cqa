@@ -35,6 +35,15 @@ problems **visible inside the single file**: logic bugs, unhandled errors,
 leaks, unsafe handling of external input, deprecated APIs, violations of a stated
 project rule, needless complexity, and so on.
 
+If the manifest's `stack` is `generic` (a monorepo workspace no adapter
+matched — e.g. a standalone migration-script directory), there is no stack
+list and no version brief: review for the stack-agnostic problems only (logic
+bugs, unhandled errors and swallowed rejections, unsafe handling of external
+input, hard-coded secrets or environment assumptions, resource leaks,
+needless complexity). Findings from such a workspace are never judged later,
+so be stricter: report only what the single file unambiguously shows, and mark
+anything inferred `NEEDS_CONTEXT`.
+
 Explicitly NOT this pass's job (leave to later passes):
 - how two files interact, shared state, contract mismatches across files
 - duplication across files
