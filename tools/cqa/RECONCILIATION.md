@@ -44,6 +44,9 @@ Rules:
   explicit, disclosed decision (e.g. "reviewed the top N groups by fan-in,
   skipped the rest") recorded in the run's own output — never a silent,
   undocumented partial pass.
+- The output must be valid JSON (escape every backslash inside a string), and
+  may carry `"groupsReviewed": [target file paths processed]` next to
+  `findings` so `validate-ai-output.ts` can prove every group was covered.
 
 ## Output (write to `.claude/cqa/reconciliation.json`)
 ```json

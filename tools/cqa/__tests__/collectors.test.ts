@@ -1,4 +1,4 @@
-import { parseCoverageSummary, mergeCandidates } from '../collectors';
+import { parseCoverageSummary, mergeCandidates, toRepoRelative, collectRegex } from '../collectors';
 import type { Candidate } from '../types';
 
 function regexCandidate(ruleId: string, evidence: { file: string; line: number }[]): Candidate {
@@ -121,5 +121,47 @@ describe('parseCoverageSummary', () => {
   it('treats a missing or malformed summary as zero coverage with no flagged files', () => {
     expect(parseCoverageSummary(undefined, repoRoot, 80)).toEqual({ overallPct: 0, lowCoverageFiles: [] });
     expect(parseCoverageSummary({}, repoRoot, 80)).toEqual({ overallPct: 0, lowCoverageFiles: [] });
+  });
+});
+
+describe('toRepoRelative', () => {
+  it('yields the same relative path whichever slash style the root and file use', () => {
+    expect(toRepoRelative('C:/lundbeck/site', 'C:\\lundbeck\\site\\blocks\\a\\a.js')).toBe('blocks/a/a.js');
+    expect(toRepoRelative('C:\\lundbeck\\site', 'C:\\lundbeck\\site\\blocks\\a\\a.js')).toBe('blocks/a/a.js');
+    expect(toRepoRelative('C:/lundbeck/site/', 'C:/lundbeck/site/blocks/a/a.js')).toBe('blocks/a/a.js');
+  });
+
+  it('matches the root case-insensitively (Windows drive letters) but keeps the file casing', () => {
+    expect(toRepoRelative('c:/lundbeck/site', 'C:\\Lundbeck\\Site\\Blocks\\A.js')).toBe('Blocks/A.js');
+  });
+
+  it('does not strip a root that is only a string prefix of a sibling directory', () => {
+    expect(toRepoRelative('C:/lundbeck/site', 'C:/lundbeck/site-two/a.js')).toBe('C:/lundbeck/site-two/a.js');
+  });
+
+  it('passes an already-relative path through, forward-slashed', () => {
+    expect(toRepoRelative('C:/lundbeck/site', 'blocks\\a.js')).toBe('blocks/a.js');
+  });
+});
+
+describe('candidate ids are independent of path spelling', () => {
+  const rule = {
+    id: 'general.x',
+    category: 'x',
+    dimension: 'Maintainability' as const,
+    severity: 'Low' as const,
+    regex: /FIXME/,
+    description: 'd',
+    suggestedFix: 'f',
+    source: 'pattern' as const,
+  };
+  const idFor = (path: string) => {
+    const texts = new Map([[path, '// FIXME later\n']]);
+    const r = collectRegex('/nowhere', [{ path, role: 'source', bytes: 1, scanned: true }], [{ ...rule, includeComments: true }], texts);
+    return r.candidates[0].id;
+  };
+
+  it('mints one id for a file whether the path uses back- or forward slashes', () => {
+    expect(idFor('blocks\\a\\a.js')).toBe(idFor('blocks/a/a.js'));
   });
 });

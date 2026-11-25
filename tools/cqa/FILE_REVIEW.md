@@ -55,6 +55,10 @@ Rules:
   `snippet`. No anchor → don't report it.
 - Cap severity at `High`; use `High` only when the file unambiguously shows it.
   If inferring or unsure, mark `confidence: NEEDS_CONTEXT`.
+- The output must be valid JSON. Escape every backslash inside a string (a
+  regex `/^\w+$/` is written `/^\\w+$/` in JSON), and cite lines by counting in
+  the real file — `validate-ai-output.ts` will reject an anchor that is out of
+  range or whose snippet is not on or near the cited line.
 - Do NOT invent issues to look thorough. A clean file contributes nothing.
 
 ## Output (write to `.claude/cqa/files/<batchId>.findings.json`)

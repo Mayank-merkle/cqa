@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Candidate, Verdict, JudgedFinding, Severity } from './types';
+import { checkVerdicts, enforceVerdicts, loadExpected, lowerSeverity } from './verdict-check';
 
 const readJSON = (p: string): any => JSON.parse(readFileSync(p, 'utf8'));
 
@@ -16,7 +17,9 @@ export function applyDiscoveryVerdicts(candidates: Candidate[], verdicts: Verdic
       needsContext.push({ ...c, verdict: 'NEEDS_CONTEXT', rationale: 'No verdict produced for this candidate.' });
       continue;
     }
-    const finding: JudgedFinding = { ...c, severity: v.severity ?? c.severity, verdict: v.verdict, rationale: v.rationale };
+    // DISCOVERY_JUDGMENT.md: severity may only go down here ("raising it is
+    // new-finding territory"), so a raised value is clamped to the original.
+    const finding: JudgedFinding = { ...c, severity: lowerSeverity(v.severity, c.severity), verdict: v.verdict, rationale: v.rationale };
     if (v.verdict === 'CONFIRMED') confirmed.push(finding);
     else if (v.verdict === 'NEEDS_CONTEXT') needsContext.push(finding);
     else dropped++;
@@ -32,6 +35,10 @@ function main() {
   const dir = join(repoRoot, '.claude', 'cqa');
   const candidates: Candidate[] = readJSON(join(dir, 'discovery-findings.json'));
   const verdicts: Verdict[] = readJSON(join(dir, 'discovery-verdicts.json'));
+
+  const { expected, stale } = loadExpected(join(dir, 'discovery-judgment-input.json'), candidates);
+  enforceVerdicts('apply-discovery-verdicts', checkVerdicts(expected, verdicts, stale, { allowRaise: false }), process.argv);
+
   const { confirmed, needsContext, dropped } = applyDiscoveryVerdicts(candidates, verdicts);
 
   const result = {

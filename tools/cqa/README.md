@@ -110,6 +110,38 @@ into a client-facing report:
    Storybook prop gaps → `.claude/cqa/report.html`. Run:
    `npx tsx tools/cqa/report.ts`.
 
+## Integrity checks on AI output
+
+Subagents are the least reliable link, so the boundaries between AI output and
+deterministic code are checked rather than trusted:
+
+- **`validate-ai-output.ts <repo> [files|units|reconciliation|all] [--fix]`** —
+  run after the per-file (3.7), per-unit (4) and reconciliation (7) passes and
+  *before* the corresponding `merge-*.ts`. It checks that each file parses
+  (repairing bare backslashes, e.g. a regex written `\w` inside a JSON string),
+  that every finding is well-formed with a repo-relative path, that its
+  `file:line` really holds the cited snippet (±3 lines), and that coverage is
+  complete (every batch file listed in `reviewed`, every unit present with a
+  `summary`, every reconciliation group reviewed). `--fix` repairs the two
+  mechanical cases — invalid escapes, and a wrong line whose snippet appears
+  exactly once in the file. Exit code 1 if anything remains.
+- **`apply-verdicts.ts` / `apply-discovery-verdicts.ts` / `apply-refute.ts`**
+  compare the verdict file against the `*-input.json` the judge was shown and
+  refuse to write on any mismatch: an input id with no verdict, a verdict id that
+  matches nothing, a duplicate, an invalid value, or candidate ids that changed
+  since the input was prepared. Previously an unmatched verdict was ignored and
+  its candidate silently demoted to NEEDS_CONTEXT. `--allow-missing` demotes
+  uncovered candidates on purpose; it never overrides stale or unknown ids. The
+  discovery judge may only lower severity, so a raised one is clamped.
+- **Stable ids.** A candidate id hashes its evidence `file:line` list. File paths
+  are normalized to one repo-relative, forward-slashed form (`toRepoRelative`,
+  case-insensitive on the root) so the same finding gets the same id however the
+  driver was invoked — the eslint collector used to leave absolute paths when
+  the target was passed with forward slashes, minting different ids for the same
+  finding. Ids still change if the file *content* shifts a finding's line, so do
+  not re-run the driver or `merge-discovery.ts` between a prepare script and its
+  apply script.
+
 ## Stack adapters
 
 `config.ts`'s `adapters` registry (first `detect()` match wins):

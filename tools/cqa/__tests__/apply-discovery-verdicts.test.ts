@@ -41,3 +41,16 @@ describe('applyDiscoveryVerdicts', () => {
     expect(needsContext.map((f) => f.id)).toEqual(['a']);
   });
 });
+
+describe('applyDiscoveryVerdicts severity clamp', () => {
+  it('never raises severity above the candidate (discovery judgment may only lower it)', () => {
+    const candidates = [candidate('a', 'Medium'), candidate('b', 'High')];
+    const verdicts: Verdict[] = [
+      { id: 'a', verdict: 'CONFIRMED', severity: 'High', rationale: 'worse than rated' },
+      { id: 'b', verdict: 'CONFIRMED', severity: 'Low', rationale: 'overstated' },
+    ];
+    const { confirmed } = applyDiscoveryVerdicts(candidates, verdicts);
+    const sev = Object.fromEntries(confirmed.map((f) => [f.id, f.severity]));
+    expect(sev).toEqual({ a: 'Medium', b: 'Low' });
+  });
+});

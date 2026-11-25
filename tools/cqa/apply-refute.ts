@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { blockingProblems, checkVerdicts } from './verdict-check';
 
 interface RefuteVerdict {
   id: string;
@@ -26,6 +27,18 @@ function main() {
   const dir = join(repoRoot, '.claude', 'cqa');
   const input: { id: string }[] = readJSON(join(dir, 'refute-input.json'));
   const verdicts: RefuteVerdict[] = readJSON(join(dir, 'refute-verdicts.json'));
+
+  // A missing refute verdict is safe by design (doubt keeps the finding), so
+  // it only warns; but ids that match nothing, duplicates, or malformed
+  // results mean the file does not describe this input and block the merge.
+  const problems = checkVerdicts(input, verdicts, [], { kind: 'refute' });
+  const blocking = blockingProblems(problems, true);
+  if (problems.missing.length) console.warn(`[cqa] apply-refute: ${problems.missing.length} finding(s) have no refutation verdict and will stand: ${problems.missing.slice(0, 5).join(', ')}`);
+  if (blocking.length) {
+    console.error('[cqa] apply-refute: refusing to apply — verdicts do not line up with refute-input.json:');
+    for (const b of blocking) console.error(`  - ${b}`);
+    process.exit(1);
+  }
 
   const { stands, refuted } = partitionByRefutation(input.map((i) => i.id), verdicts);
 

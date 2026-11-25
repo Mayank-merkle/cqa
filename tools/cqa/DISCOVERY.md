@@ -143,6 +143,10 @@ Rules:
 - Cap severity at `High`. Use `High` only when the code unambiguously shows it.
   If you're inferring or unsure, mark it `NEEDS_CONTEXT` in `confidence`.
 - Do NOT invent issues to look thorough. A clean unit returns `findings: []`.
+- The output must be valid JSON. Escape every backslash inside a string (a
+  regex `/^\d+$/` is written `/^\\d+$/` in JSON), and cite lines by counting in
+  the real file — `validate-ai-output.ts` rejects an anchor that is out of
+  range or whose snippet is not on or near the cited line.
 
 ## Output (write to `.claude/cqa/units/<unitId>.findings.json`)
 A single JSON object, no prose around it:

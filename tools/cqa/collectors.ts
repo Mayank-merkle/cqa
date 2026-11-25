@@ -24,6 +24,22 @@ function hash(s: string): string {
   return h.toString(36);
 }
 
+// One canonical repo-relative, forward-slashed form for a file path, however
+// the tool or the caller spelled it. Candidate ids hash their evidence paths,
+// so two spellings of the same file (an eslint absolute `C:\repo\a.js` vs a
+// root passed as `C:/repo`, or a different drive-letter case) used to mint
+// different ids for the same finding — and verdicts keyed on the old ids then
+// silently stopped matching. Normalizing here makes ids independent of how the
+// driver was invoked. Matching the root is case-insensitive (Windows paths
+// are), but the returned path keeps its own casing.
+export function toRepoRelative(repoRoot: string, filePath: string): string {
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+  const root = norm(repoRoot);
+  const file = norm(filePath);
+  if (root && file.toLowerCase().startsWith(root.toLowerCase() + '/')) return file.slice(root.length + 1);
+  return file.replace(/^\/+/, '');
+}
+
 function makeCandidate(
   ruleId: string,
   category: string,
@@ -34,7 +50,7 @@ function makeCandidate(
   description: string,
   suggestedFix: string
 ): Candidate {
-  const locations = evidence.map((e) => `${e.file}:${e.line}`).sort();
+  const locations = evidence.map((e) => `${e.file.replace(/\\/g, '/')}:${e.line}`).sort();
   return {
     id: `${ruleId}:${hash(locations.join('|'))}`,
     ruleId,
@@ -130,7 +146,7 @@ export function collectEslint(repoRoot: string, cfg: AdapterConfig): { candidate
   let totalMessages = 0;
   const byRule = new Map<string, { ev: Evidence[]; sample: string }>();
   for (const file of parsed) {
-    const rel = String(file.filePath ?? '').replace(repoRoot, '').replace(/^[/\\]+/, '').split('\\').join('/');
+    const rel = toRepoRelative(repoRoot, String(file.filePath ?? ''));
     for (const m of file.messages ?? []) {
       totalMessages++;
       if (!m.ruleId) continue; // skip parse errors / inline-disable noise
