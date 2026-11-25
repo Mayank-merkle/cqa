@@ -32,9 +32,14 @@ per-workspace `report.html` — this is additive, system-level context.
 - `unitSummaries` — every workspace's own one-line-per-unit summaries,
   flattened to `{ workspace, unitId, summary }`, so you know what each part
   of each service actually does without reading source.
-- `duplication` — the biggest shared-code spans across the fleet, each
-  `{ lines, locations: [{ workspace, file, startLine, endLine }, ...] }`,
-  sorted biggest-first. This is mechanical exact/near-duplicate detection
+- `duplication` — duplicated-code CLUSTERS, each `{ lines, occurrences, scope,
+  workspaces, duplicatedLines, locations: [{ workspace, file, startLine,
+  endLine }, ...] }`: one cluster per duplicated region, listing every place
+  it lives (a file copied into 8 lambdas is one cluster with 8 locations).
+  `scope` is `cross-workspace` or `within-workspace`; cross-workspace come
+  first, then by `duplicatedLines` (what extracting one copy would remove).
+  `duplicationSummary` gives the totals and the minimum block size used.
+  (Older manifests fall back to raw `{ lines, locations: [a, b] }` pairs.) This is mechanical exact/near-duplicate detection
   (hash-of-normalized-lines), not a judged finding — some will be
   coincidental boilerplate; use judgment about what's actually worth
   recommending for extraction.

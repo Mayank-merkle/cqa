@@ -70,8 +70,12 @@ function main() {
       .filter((w) => !w.adapterId)
       .flatMap((w) => readFileReviewFindings(w.root, w.workspace))
       .slice(0, MAX_UNMATCHED_FINDINGS),
-    duplication: manifest.duplication.slice(0, MAX_DUPLICATION_BLOCKS),
-    duplicationTotalCount: manifest.duplication.length,
+    // Clusters (cross-workspace first), not raw pairwise blocks: a file copied
+    // into 8 lambdas is ONE cluster here, not 28 pairs. Falls back to raw blocks
+    // for a manifest written before clustering existed.
+    duplication: (manifest.duplicationClusters ?? manifest.duplication).slice(0, MAX_DUPLICATION_BLOCKS),
+    duplicationTotalCount: (manifest.duplicationClusters ?? manifest.duplication).length,
+    duplicationSummary: manifest.duplicationSummary,
     crossService: manifest.crossService.slice(0, MAX_CROSS_SERVICE_EDGES),
     crossServiceTotalCount: manifest.crossService.length,
     dependencyDrift: manifest.dependencyDrift,

@@ -5,8 +5,8 @@ import { enumerate } from './enumerate';
 import type { EnumerateConfig } from './enumerate';
 import { runPipeline } from './index';
 import { buildFileBatches } from './prepare-file-review';
-import { findDuplicateBlocks } from './duplication';
-import type { DuplicateBlock, FileInput as DuplicationFileInput } from './duplication';
+import { findDuplicateBlocks, clusterDuplicates } from './duplication';
+import type { DuplicateBlock, DuplicateCluster, DuplicationSummary, FileInput as DuplicationFileInput } from './duplication';
 import { findCrossServiceEdges } from './cross-service';
 import type { CrossServiceEdge, WorkspaceFileInput } from './cross-service';
 import type { Candidate, Coverage, Dimension, Manifest } from './types';
@@ -109,7 +109,11 @@ export interface MonorepoManifest {
   generatedAt: string;
   repoRoot: string;
   workspaces: WorkspaceSummary[];
-  duplication: DuplicateBlock[];
+  duplication: DuplicateBlock[]; // raw pairwise blocks, kept for drill-down
+  // Reporting view: blocks grouped into clusters (one per duplicated region,
+  // listing every place it lives), >= summary.minLines, cross-workspace first.
+  duplicationClusters?: DuplicateCluster[];
+  duplicationSummary?: DuplicationSummary;
   crossService: CrossServiceEdge[];
   dependencyDrift: DependencyDriftEntry[];
   fleetPosture: FleetPostureEntry[];
@@ -334,6 +338,7 @@ export function runMonorepoScan(repoRoot: string): MonorepoManifest {
   }
 
   const duplication = findDuplicateBlocks(dupInputs);
+  const { clusters: duplicationClusters, summary: duplicationSummary } = clusterDuplicates(duplication);
   const crossService = findCrossServiceEdges(edgeInputs);
   const dependencyDrift = aggregateDependencyDrift(versionsPerWorkspace);
   const fleetPosture = aggregateFleetPosture(postureInputs);
@@ -343,6 +348,8 @@ export function runMonorepoScan(repoRoot: string): MonorepoManifest {
     repoRoot,
     workspaces,
     duplication,
+    duplicationClusters,
+    duplicationSummary,
     crossService,
     dependencyDrift,
     fleetPosture,
@@ -358,7 +365,7 @@ export function runMonorepoScan(repoRoot: string): MonorepoManifest {
   const totalFiles = workspaces.reduce((n, w) => n + (w.fileReviewFiles ?? 0), 0);
   const genericFiles = workspaces.filter((w) => !w.adapterId).reduce((n, w) => n + (w.fileReviewFiles ?? 0), 0);
   console.log(`[cqa] per-file review (Step 3.7) will cover ${totalFiles} files in ${totalFileBatches} subagent batches across all workspaces (${genericFiles} of those files are in adapter-less workspaces: per-file review only, no judgment/scoring)`);
-  console.log(`[cqa] duplication: ${duplication.length} duplicate block(s) found across the fleet`);
+  console.log(`[cqa] duplication: ${duplicationSummary.clusters} cluster(s) of ${duplicationSummary.minLines}+ lines (${duplicationSummary.crossWorkspaceClusters} cross-workspace, ${duplicationSummary.withinWorkspaceClusters} within one workspace), ~${duplicationSummary.duplicatedLines} removable lines; ${duplication.length} raw pairwise block(s)`);
   console.log(`[cqa] cross-service edges: ${crossService.length}`);
   console.log(`[cqa] dependency drift: ${dependencyDrift.length} package(s) at inconsistent versions across workspaces`);
   console.log(`[cqa] wrote ${outDir}/system-manifest.json`);

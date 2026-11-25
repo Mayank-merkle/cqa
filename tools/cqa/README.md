@@ -150,6 +150,10 @@ matching adapter still gets these two, just not the full AI pipeline):
   duplication %'` gap every `AdapterConfig` has always had), but its real
   value in monorepo mode is cross-service: the same block of logic
   re-implemented in two unrelated Lambda packages.
+  `clusterDuplicates()` then groups the raw pairwise blocks (min 15 lines) into
+  clusters — one per duplicated region, listing every copy — so a file pasted
+  into 8 lambdas is one cluster, not 28 pairs. The report and synthesis use
+  clusters (cross-workspace first); raw pairs stay in `system-manifest.json`.
 - **`cross-service.ts`** — heuristic coupling detection for services that
   don't talk via TypeScript imports (the compiler-based `graph.ts` is
   correctly blind to this — each workspace is its own separate

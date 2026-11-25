@@ -129,3 +129,25 @@ describe('renderSystemReport', () => {
     expect(html).toContain('No dependency version drift detected');
   });
 });
+
+describe('renderSystemReport duplication clusters', () => {
+  it('renders clusters (cross-workspace section first) instead of raw pairs when the manifest has them', () => {
+    const m = baseManifest({
+      duplication: [{ lines: 100, locations: [{ workspace: 'a', file: 'P.ts', startLine: 1, endLine: 100 }, { workspace: 'b', file: 'P.ts', startLine: 1, endLine: 100 }] }],
+      duplicationClusters: [
+        { lines: 100, occurrences: 3, scope: 'cross-workspace', workspaces: ['a', 'b', 'c'], duplicatedLines: 200, locations: [
+          { workspace: 'a', file: 'P.ts', startLine: 1, endLine: 100 },
+          { workspace: 'b', file: 'P.ts', startLine: 1, endLine: 100 },
+          { workspace: 'c', file: 'P.ts', startLine: 1, endLine: 100 },
+        ] },
+      ],
+      duplicationSummary: { rawBlocks: 3, minLines: 15, clusters: 1, crossWorkspaceClusters: 1, withinWorkspaceClusters: 0, duplicatedLines: 200 },
+    });
+    const html = renderSystemReport(m);
+
+    expect(html).toContain('Duplicate clusters');
+    expect(html).toContain('Across workspaces (1)');
+    expect(html).toContain('c/P.ts:1-100');
+    expect(html).toContain('from 3 raw pairwise blocks');
+  });
+});

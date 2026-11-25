@@ -196,3 +196,120 @@ export function findDuplicateBlocks(files: FileInput[], windowSize: number = DEF
   blocks.sort((a, b) => b.lines - a.lines);
   return blocks;
 }
+
+// --- clustering -----------------------------------------------------------
+//
+// findDuplicateBlocks reports PAIRS, which badly overstates a fleet's real
+// duplication: a file copied into N places is N·(N−1)/2 blocks, and a repeated
+// region inside one big file shows up once per offset. For reporting, group
+// blocks into clusters — one cluster per distinct duplicated region, listing
+// every place it lives.
+
+export interface DuplicateCluster {
+  lines: number; // longest region in the cluster
+  occurrences: number; // distinct regions (places) the code appears
+  scope: 'cross-workspace' | 'within-workspace';
+  workspaces: string[];
+  locations: DuplicateLocation[]; // one per distinct region, merged where blocks overlapped
+  duplicatedLines: number; // lines that could be removed by extracting one copy
+}
+
+export interface DuplicationSummary {
+  rawBlocks: number;
+  minLines: number;
+  clusters: number;
+  crossWorkspaceClusters: number;
+  withinWorkspaceClusters: number;
+  duplicatedLines: number;
+}
+
+export const DEFAULT_MIN_CLUSTER_LINES = 15;
+
+export function clusterDuplicates(
+  blocks: DuplicateBlock[],
+  minLines: number = DEFAULT_MIN_CLUSTER_LINES
+): { clusters: DuplicateCluster[]; summary: DuplicationSummary } {
+  const kept = blocks.filter((b) => b.lines >= minLines);
+
+  // 1. Merge overlapping ranges in the same file into "regions".
+  const fileKey = (l: DuplicateLocation) => `${l.workspace ?? ''}\u0000${l.file}`;
+  const byFile = new Map<string, DuplicateLocation[]>();
+  for (const b of kept) {
+    for (const l of b.locations) {
+      const list = byFile.get(fileKey(l)) ?? [];
+      list.push(l);
+      byFile.set(fileKey(l), list);
+    }
+  }
+  const regions: DuplicateLocation[] = [];
+  const regionsByFile = new Map<string, { loc: DuplicateLocation; idx: number }[]>();
+  for (const [key, locs] of byFile) {
+    const sorted = [...locs].sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
+    const merged: DuplicateLocation[] = [];
+    for (const l of sorted) {
+      const last = merged[merged.length - 1];
+      if (last && l.startLine <= last.endLine) last.endLine = Math.max(last.endLine, l.endLine);
+      else merged.push({ workspace: l.workspace, file: l.file, startLine: l.startLine, endLine: l.endLine });
+    }
+    regionsByFile.set(
+      key,
+      merged.map((loc) => {
+        regions.push(loc);
+        return { loc, idx: regions.length - 1 };
+      })
+    );
+  }
+  const regionOf = (l: DuplicateLocation): number =>
+    regionsByFile.get(fileKey(l))!.find((r) => l.startLine >= r.loc.startLine && l.endLine <= r.loc.endLine)!.idx;
+
+  // 2. Union regions that a block links together.
+  const parent = regions.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (const b of kept) {
+    const a = find(regionOf(b.locations[0]));
+    const c = find(regionOf(b.locations[1]));
+    if (a !== c) parent[a] = c;
+  }
+
+  // 3. Components -> clusters.
+  const groups = new Map<number, DuplicateLocation[]>();
+  regions.forEach((r, i) => {
+    const root = find(i);
+    const list = groups.get(root) ?? [];
+    list.push(r);
+    groups.set(root, list);
+  });
+  const clusters: DuplicateCluster[] = [];
+  for (const locs of groups.values()) {
+    if (locs.length < 2) continue;
+    const sizes = locs.map((l) => l.endLine - l.startLine + 1);
+    const workspaces = [...new Set(locs.map((l) => l.workspace ?? ''))].sort();
+    clusters.push({
+      lines: Math.max(...sizes),
+      occurrences: locs.length,
+      scope: workspaces.length > 1 ? 'cross-workspace' : 'within-workspace',
+      workspaces,
+      locations: locs.sort(
+        (a, b) => (a.workspace ?? '').localeCompare(b.workspace ?? '') || a.file.localeCompare(b.file) || a.startLine - b.startLine
+      ),
+      duplicatedLines: sizes.reduce((n, s) => n + s, 0) - Math.max(...sizes),
+    });
+  }
+  // Cross-workspace first (that's what a fleet report is for), then by how much
+  // would be saved by extracting.
+  clusters.sort(
+    (a, b) => (a.scope === b.scope ? 0 : a.scope === 'cross-workspace' ? -1 : 1) || b.duplicatedLines - a.duplicatedLines
+  );
+
+  return {
+    clusters,
+    summary: {
+      rawBlocks: blocks.length,
+      minLines,
+      clusters: clusters.length,
+      crossWorkspaceClusters: clusters.filter((c) => c.scope === 'cross-workspace').length,
+      withinWorkspaceClusters: clusters.filter((c) => c.scope === 'within-workspace').length,
+      duplicatedLines: clusters.reduce((n, c) => n + c.duplicatedLines, 0),
+    },
+  };
+}

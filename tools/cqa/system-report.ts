@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { MonorepoManifest, WorkspaceSummary, DependencyDriftEntry, FleetPostureEntry } from './monorepo';
 import { countReviewedFiles, readFileReviewFindings } from './monorepo';
 import type { FileReviewFinding } from './monorepo';
-import type { DuplicateBlock } from './duplication';
+import type { DuplicateBlock, DuplicateCluster, DuplicationSummary } from './duplication';
 import type { CrossServiceEdge } from './cross-service';
 
 // The fleet-level counterpart to report.ts: renders system-manifest.json
@@ -74,6 +74,34 @@ function workspaceTableHtml(workspaces: WorkspaceSummary[]): string {
     <thead><tr><th>Workspace</th><th>Adapter</th><th>Source files</th><th>Work units</th><th>Files reviewed (per-file pass)</th><th>Candidates</th><th></th></tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
+}
+
+const locStr = (l: { workspace?: string; file: string; startLine: number; endLine: number }) =>
+  `${l.workspace ? esc(l.workspace) + '/' : ''}${esc(l.file)}:${l.startLine}-${l.endLine}`;
+
+function duplicationClustersHtml(clusters: DuplicateCluster[], summary?: DuplicationSummary): string {
+  if (!clusters.length) return `<p class="empty">No duplicated regions of ${summary?.minLines ?? 15}+ lines found.</p>`;
+  const cross = clusters.filter((c) => c.scope === 'cross-workspace');
+  const within = clusters.filter((c) => c.scope === 'within-workspace');
+  const render = (list: DuplicateCluster[], cap: number) => {
+    const rows = list
+      .slice(0, cap)
+      .map(
+        (c) =>
+          `<tr><td>${c.lines}</td><td>${c.occurrences}</td><td>${c.duplicatedLines}</td><td class="mono">${c.locations
+            .slice(0, 6)
+            .map(locStr)
+            .join('<br>')}${c.locations.length > 6 ? `<br>...and ${c.locations.length - 6} more` : ''}</td></tr>`
+      )
+      .join('\n');
+    const more = list.length > cap ? `<p class="empty">...and ${list.length - cap} more.</p>` : '';
+    return `<table class="fleet-table"><thead><tr><th>Lines</th><th>Copies</th><th>Removable lines</th><th>Locations</th></tr></thead><tbody>${rows}</tbody></table>${more}`;
+  };
+  const head = summary
+    ? `<p class="empty">${summary.clusters} cluster(s) of ${summary.minLines}+ lines (from ${summary.rawBlocks} raw pairwise blocks); ~${summary.duplicatedLines} lines removable by extracting one copy of each.</p>`
+    : '';
+  return `${head}<h3>Across workspaces (${cross.length})</h3>${cross.length ? render(cross, 40) : '<p class="empty">None.</p>'}
+  <details class="collapsible"><summary>Within a single workspace (${within.length})</summary>${render(within, 40)}</details>`;
 }
 
 function duplicationHtml(blocks: DuplicateBlock[]): string {
@@ -232,7 +260,7 @@ export function renderSystemReport(
       <div class="stat"><div class="n">${manifest.workspaces.length}</div><div class="l">Workspaces found</div></div>
       <div class="stat"><div class="n">${matched.length}</div><div class="l">Fully reviewed</div></div>
       <div class="stat"><div class="n">${unmatched.length}</div><div class="l">Per-file review only (no adapter)</div></div>
-      <div class="stat"><div class="n">${manifest.duplication.length}</div><div class="l">Duplicate blocks</div></div>
+      <div class="stat"><div class="n">${manifest.duplicationClusters ? manifest.duplicationClusters.length : manifest.duplication.length}</div><div class="l">${manifest.duplicationClusters ? 'Duplicate clusters' : 'Duplicate blocks'}</div></div>
       <div class="stat"><div class="n">${manifest.crossService.length}</div><div class="l">Cross-service edges</div></div>
       <div class="stat"><div class="n">${manifest.dependencyDrift.length}</div><div class="l">Packages drifted</div></div>
     </div>
@@ -252,7 +280,7 @@ export function renderSystemReport(
   <section>
     <h2>Duplication across the fleet</h2>
     <div class="card">
-      ${duplicationHtml(manifest.duplication)}
+      ${manifest.duplicationClusters ? duplicationClustersHtml(manifest.duplicationClusters, manifest.duplicationSummary) : duplicationHtml(manifest.duplication)}
       ${holistic?.duplicationFindings ? `<h3>Assessment</h3>${findingsListHtml(holistic.duplicationFindings)}` : ''}
     </div>
   </section>
