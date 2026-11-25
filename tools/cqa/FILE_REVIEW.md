@@ -44,6 +44,50 @@ needless complexity). Findings from such a workspace are never judged later,
 so be stricter: report only what the single file unambiguously shows, and mark
 anything inferred `NEEDS_CONTEXT`.
 
+### What to look for by file kind
+The repo is reviewed in full, not only its JS/TS: every authored text file is
+in a batch (env and secret files, dependencies, build output, lockfiles,
+binaries and minified bundles are not — see `scope.ts`). Judge each file by
+what it is. The stack list above is for code; for the others:
+
+- **CSS/SCSS (`style`)** — the project's own stated CSS rules from the docs
+  brief (scoping, mobile-first queries, breakpoints, design tokens) are
+  checkable standards; so are: `outline: none` with no replacement focus
+  style, content hidden with `display: none` that should stay available to
+  assistive tech, animation with no `prefers-reduced-motion` handling,
+  hard-coded colours/sizes where tokens exist, specificity fights and
+  `!important`, selectors that can never match, copy-pasted blocks. Where the
+  unit also holds the block's JS, classes the JS adds that no rule styles (or
+  rules for classes nothing adds) are contract drift.
+- **CI/CD (`ci`, e.g. `.github/workflows/*`)** — third-party actions not pinned
+  to a commit SHA; no `permissions:` block (default token too broad);
+  `pull_request_target` that checks out or runs PR code; `${{ }}` of
+  attacker-controlled context (titles, branch names) inside `run:`; secrets
+  passed to untrusted steps or echoed; production deploys with no environment
+  protection or approval; `continue-on-error` hiding failures; self-hosted
+  runners on public repos; no timeouts or concurrency control on deploys.
+- **Config (`config`: package.json, tsconfig, JSON/YAML/XML, Dockerfile)** —
+  lifecycle scripts that fetch and run remote code; unpinned (`*`, `latest`)
+  dependencies; runtime packages in devDependencies or the reverse; wildcard
+  CORS/IAM; debug or verbose flags left on for production; hard-coded
+  endpoints, account ids or keys; strictness switched off wholesale; Docker:
+  running as root, `latest` base tags, secrets in `ENV`/build args, remote
+  `ADD`.
+- **Markup (`markup`: HTML/templates)** — inline scripts and event handlers,
+  missing `alt`/`lang`/`title`, third-party scripts without `integrity`,
+  `target="_blank"` without `rel`, mixed content, missing or loose CSP.
+- **Scripts (`script`: shell, Python, PowerShell)** — unquoted variables, no
+  `set -e`/error handling, `eval`, `curl | sh`, `rm -rf` on a variable path,
+  hard-coded credentials.
+- **Docs and other text (`docs`, `text`)** — report only a leaked credential,
+  internal hostname or personal data, or an instruction that contradicts the
+  code or would be dangerous to follow. Do not review prose. A clean file
+  contributes nothing, and most docs should.
+
+Findings in these files use the same format (file, line, verbatim snippet).
+Never copy a credential value into `snippet` or `description`; cite the key
+name and line and write `[REDACTED]` for the value.
+
 Explicitly NOT this pass's job (leave to later passes):
 - how two files interact, shared state, contract mismatches across files
 - duplication across files

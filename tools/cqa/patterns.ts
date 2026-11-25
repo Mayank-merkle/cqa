@@ -1,4 +1,4 @@
-import type { Dimension, Severity, FindingSource } from './types';
+import type { Dimension, Severity, FindingSource, FileKind } from './types';
 
 // Deterministic, line-based pattern rules. These produce CANDIDATES — the AI
 // judgment pass decides which are real findings. Mechanical detection is the
@@ -27,6 +27,32 @@ export interface PatternRule {
   // worse, is a false signal if its syntax happens to appear incidentally in
   // an unrelated stack's code.
   stacks?: string[];
+  // File kinds (scope.ts FileKind) this rule is run against. Omitted = JS/TS
+  // only ('code'), which is what almost every rule here is written for —
+  // `var`, `console.log` or `.innerHTML =` mean nothing in CSS or YAML and
+  // `var x` would match prose in markdown. A rule meant for other files names
+  // its kinds, or 'all' for language-independent checks (e.g. secrets).
+  kinds?: FileKind[] | 'all';
+  // The rule's match is (probably) a credential. The collector stores a
+  // masked snippet so the value is not copied into candidates.json, the
+  // judgment input sent to a model, or the client report.
+  redact?: boolean;
+}
+
+// Masks the value part of a credential-looking line: any quoted string of 8+
+// characters, and an unquoted value after `:` or `=`. The key name stays so
+// the finding is still recognisable.
+export function redactSecretValues(line: string): string {
+  return line
+    .replace(/(['"`])[^'"`]{8,}\1/g, '$1[REDACTED]$1')
+    .replace(/([:=]\s*)(?!\[REDACTED\]|\$\{|\$\()[A-Za-z0-9+/_=.-]{12,}\s*$/, '$1[REDACTED]');
+}
+
+// A rule applies to a file when its kinds say so; a file with no recorded
+// kind (older manifests) is treated as code.
+export function ruleAppliesToKind(rule: Pick<PatternRule, 'kinds'>, kind: FileKind | undefined): boolean {
+  if (rule.kinds === 'all') return true;
+  return (rule.kinds ?? ['code']).includes(kind ?? 'code');
 }
 
 // Returns the subset of `rules` relevant to a given stack: every stack-agnostic
@@ -99,6 +125,8 @@ export const rules: PatternRule[] = [
     description: 'A long literal assigned to a secret-named field may be a committed credential.',
     suggestedFix: 'Move to an environment variable; rotate the credential if it was committed.',
     source: 'pattern',
+    kinds: 'all', // a credential is a credential in JSON, YAML, HTML or a shell script too
+    redact: true,
   },
   {
     id: 'general.sql-string-concat',
@@ -277,6 +305,7 @@ export const rules: PatternRule[] = [
     suggestedFix: 'Resolve, or convert to a tracked ticket and reference it.',
     source: 'pattern',
     includeComments: true,
+    kinds: ['code', 'style', 'markup', 'script', 'ci'],
   },
   // --- AWS Lambda/CDK ---
   {
@@ -396,6 +425,87 @@ export const rules: PatternRule[] = [
     description: 'A scroll/touch/wheel listener registered without `{ passive: true }` can block scrolling while the handler runs, hurting INP on a project that targets a 100 PageSpeed score. Only a problem if the handler never calls preventDefault.',
     suggestedFix: 'Register with `{ passive: true }` unless the handler needs preventDefault.',
     source: 'pattern',
+    stacks: ['aem-eds'],
+  },
+  // --- CI/CD pipelines (GitHub Actions and friends) ---
+  {
+    id: 'ci.unpinned-third-party-action',
+    category: 'Third-party action not pinned to a commit SHA',
+    dimension: 'Security',
+    severity: 'Medium',
+    regex: /^\s*-?\s*uses:\s*(?!actions\/|github\/|\.\/|docker:\/\/)[\w.-]+\/[\w./-]+@(?![0-9a-f]{40}\b)\S+/i,
+    description: 'A mutable tag or branch on a third-party action lets its owner (or whoever compromises them) change what runs in your pipeline, with access to its secrets, without any change in this repository.',
+    suggestedFix: 'Pin the action to the full 40-character commit SHA (keep the tag as a trailing comment) and let Dependabot/Renovate update it.',
+    source: 'pattern',
+    kinds: ['ci'],
+  },
+  {
+    id: 'ci.pull-request-target',
+    category: 'pull_request_target workflow trigger',
+    dimension: 'Security',
+    severity: 'High',
+    regex: /\bpull_request_target\b/,
+    description: 'pull_request_target runs with the base repository’s secrets and a write token. It is only safe if the workflow never checks out or executes code from the pull request; judge by what the jobs do.',
+    suggestedFix: 'Use pull_request unless secrets are genuinely required, and never check out the PR head in a pull_request_target job (or run it with no secrets and read-only permissions).',
+    source: 'pattern',
+    kinds: ['ci'],
+  },
+  {
+    id: 'ci.expression-injection',
+    category: 'Untrusted GitHub context interpolated into a script',
+    dimension: 'Security',
+    severity: 'High',
+    regex: /\$\{\{\s*github\.(?:event\.(?:issue|pull_request|comment|review|review_comment|head_commit|commits|pages|discussion)[^}]*|head_ref|event\.workflow_run\.head_branch)\s*\}\}/,
+    description: 'Attacker-controlled values (issue/PR titles and bodies, branch names, commit messages) interpolated with ${{ }} are pasted into the script text before the shell runs, which is command injection if used in a run: or script: step.',
+    suggestedFix: 'Pass the value through an env: variable and reference it as "$VAR" in the script instead of interpolating the expression.',
+    source: 'pattern',
+    kinds: ['ci'],
+  },
+  {
+    id: 'ci.curl-pipe-shell',
+    category: 'Remote script piped into a shell',
+    dimension: 'Security',
+    severity: 'Medium',
+    regex: /\b(?:curl|wget)\b[^|\n]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b/,
+    description: 'Executing a downloaded script without verifying it runs whatever the remote host serves at that moment.',
+    suggestedFix: 'Download to a file, verify a checksum or signature, then execute; or install from a pinned package.',
+    source: 'pattern',
+    kinds: ['ci', 'script'],
+  },
+  {
+    id: 'ci.unquoted-credential',
+    category: 'Credential-like value written inline',
+    dimension: 'Security',
+    severity: 'Medium',
+    regex: /^\s*[\w-]*(?:api[_-]?key|secret|token|passw(?:or)?d)[\w-]*\s*:\s*(?!\$\{|<|\*|!|null\b|true\b|false\b|\[|\{)[A-Za-z0-9+/_=.-]{12,}\s*$/i,
+    description: 'A long unquoted value under a credential-named key in a YAML/config file may be a committed secret (or a harmless reference name; judge by what the value is).',
+    suggestedFix: 'Move the value to the platform’s secret store and reference it; rotate it if it was real.',
+    source: 'pattern',
+    kinds: ['ci', 'config'],
+    redact: true,
+  },
+  // --- Stylesheets ---
+  {
+    id: 'css.important',
+    category: '!important declaration',
+    dimension: 'Maintainability',
+    severity: 'Low',
+    regex: /!important\b/,
+    description: '!important defeats the cascade, so the next override needs it too; it usually papers over a specificity problem or fights third-party styles.',
+    suggestedFix: 'Fix the selector order or specificity instead; reserve !important for a deliberate, commented override of third-party CSS.',
+    source: 'pattern',
+    kinds: ['style'],
+  },
+  {
+    id: 'css.max-width-media-query',
+    category: 'Desktop-first max-width media query',
+    dimension: 'Maintainability',
+    severity: 'Low',
+    regex: /@media[^{]*(?:max-width|\bwidth\s*<=?)/,
+    description: 'The project’s AGENTS.md requires mobile-first CSS: base styles for mobile and only min-width (>=) queries for larger screens, overriding or unsetting earlier rules rather than using <= queries.',
+    suggestedFix: 'Invert it: put the narrow-screen styles in the base rule and use `@media (width >= 600px)` (breakpoints 600/900/1200) to override upward.',
+    source: 'pattern',
+    kinds: ['style'],
     stacks: ['aem-eds'],
   },
 ];

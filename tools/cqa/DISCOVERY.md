@@ -128,6 +128,12 @@ authority on conventions — its hard constraints are in the project-docs brief'
 - Logic duplicated across blocks (and, in a fleet, across sites) that belongs
   in `scripts/utils.js`
 
+A unit holds more than JS/TS: a directory's CSS, JSON, HTML and docs are grouped
+with the code beside them. Check that they agree — classes the code adds versus
+selectors that style them, config keys read versus defined, scripts or paths a
+workflow or package.json refers to versus what exists. Never quote a credential
+value in a finding; cite the key and line.
+
 A per-file pass (`FILE_REVIEW.md`) already reviewed every file in this unit on
 its own. Spend this pass on what only shows up when the unit's files are read
 **together** — how they call each other, shared state, inconsistent handling of

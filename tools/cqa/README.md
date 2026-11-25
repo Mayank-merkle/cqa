@@ -9,16 +9,21 @@ writes two files the AI passes consume.
 
 ## What it does
 
-1. **Enumerate** every file under `src/`, classify each (entry / source /
-   test / story / generated / mock), and exclude the non-source ones with a
-   recorded reason. Coverage is reported honestly (source vs excluded).
-2. **Build an import graph** using the TypeScript compiler itself — the same
-   resolution the project's own build uses — so path aliases (`@/`), barrel
-   re-exports, and dynamic imports resolve exactly, not by pattern matching.
+1. **Enumerate** every file in the repository (see "Review scope" below),
+   classify each by role (entry / source / test / story / generated / mock) and
+   kind (code / style / markup / script / config / ci / docs / text), and
+   exclude only what must not or need not be reviewed, with a recorded reason.
+   Coverage is reported honestly (reviewed by kind vs excluded by reason).
+2. **Build an import graph** over the JS/TS files using the TypeScript compiler
+   itself — the same resolution the project's own build uses — so path aliases
+   (`@/`), barrel re-exports, and dynamic imports resolve exactly, not by
+   pattern matching.
 3. **Cluster the graph** by actual coupling (not directory structure or
    traversal order) and **pack clusters** into bounded **work units** under a
    token budget, excluding high fan-in hub files from merging unrelated
-   clusters together. Every import that crosses a unit boundary is recorded
+   clusters together. Non-code files (CSS, JSON, YAML, docs) are glued to the
+   unit of their directory by synthetic same-directory edges used for
+   clustering only. Every real import that crosses a unit boundary is recorded
    as a cross-cluster edge for the reconciliation pass to examine.
 4. **Collect candidates** from several deterministic sources, normalized into
    one schema:
@@ -109,6 +114,48 @@ into a client-facing report:
    needs-context findings, and a Coverage section with Jest line coverage and
    Storybook prop gaps → `.claude/cqa/report.html`. Run:
    `npx tsx tools/cqa/report.ts`.
+
+## Review scope
+
+The rule is: **everything in the repository is reviewed except files that must
+never be read and files that are not authored text.** This holds for every
+adapter and is implemented in `scope.ts` + `enumerate.ts` (the old behavior —
+JS/TS under the adapter's `srcDir` only — is `reviewAll: false`).
+
+Reviewed: source, tests, stories and mocks, CSS/SCSS, HTML and templates, shell
+and other scripts, JSON/YAML/TOML/XML config, Dockerfiles, CI/CD definitions
+(`.github/**`, GitLab, Azure, Jenkins, CircleCI), hidden config (`.husky`,
+`.claude/settings.json`), markdown and other text.
+
+Never read, scanned, sent to a model or quoted: **env and secret files** —
+`.env`, `.env.*` (including `.env.example`), `*.env`, `*.pem`/`*.key`/`*.p12`/
+`*.pfx`/`*.jks`, `id_rsa*`, `.npmrc`/`.netrc`/`.pypirc`, `credentials*.json|yml`,
+`secrets.json|yml`, `*.tfvars`/`*.tfstate`, service-account JSON, `.aws/` `.ssh/`
+and similar — matched by name, **plus any other file whose content contains a
+private-key block**. Data-file names only: `secrets.ts` or `credentials.js` are
+code and stay reviewable. A credential inside an otherwise-reviewed file is
+masked (`[REDACTED]`) in candidate snippets, and the playbooks tell reviewers
+not to quote values; but a reviewer still reads that file, so rotate anything
+real a finding points to.
+
+Excluded with a recorded reason (visible in `manifest.json` → `coverage`):
+dependency/VCS/build-output directories, the pipeline's own `.claude/cqa*`
+output, lockfiles (dependencies are covered by npm audit), binaries and media,
+SVG, minified/bundled/`.map` files, license text, empty files, files over
+200 KB (almost always data or generated), plus each adapter's codegen,
+vendored-library and nested-workspace rules.
+
+Per-kind rules: `patterns.ts` rules declare `kinds` (default: code only; `'all'`
+for language-independent checks such as secrets), so a JS smell never fires on
+CSS or YAML. There are rules for CI workflows (unpinned third-party actions,
+`pull_request_target`, expression injection, `curl | sh`, inline credentials)
+and CSS (`!important`, and for `aem-eds` the project's mobile-first rule).
+`FILE_REVIEW.md` has a per-kind "what to look for" section.
+
+Cost scales with the reviewed token volume, which is now several times the old
+JS-only figure on repos with a lot of CSS, config and docs; check
+`coverage.reviewedByKind` and the per-file batch count before a run. The levers
+are `MAX_FILE_BYTES` and `REVIEWABLE_SKIP_REASONS` in `scope.ts`.
 
 ## Integrity checks on AI output
 

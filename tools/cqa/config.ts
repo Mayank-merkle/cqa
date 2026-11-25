@@ -44,6 +44,10 @@ export interface AdapterConfig {
   // costs 2 Context7 calls (resolve-library-id + query-docs) in
   // VERSION_BRIEF.md, so this is deliberately narrow.
   versionRelevantPackages: string[];
+  // Code the adapter knows is standalone by design (migration scripts, CLI
+  // tools nothing imports), so it is reviewed but never reported as an
+  // orphan. Matched against the repo-relative path.
+  standaloneMatchers?: RegExp[];
 }
 
 // All dependencies (prod + dev) declared in repoRoot/package.json. Shared by
@@ -283,10 +287,10 @@ export const aemEds: AdapterConfig = {
   notMeasured: [
     'Test coverage % (no unit-test runner in these projects; only a11y smoke tests)',
     'Exact duplication %',
-    'CSS quality (blocks/**/*.css and styles/ are not part of the JS pipeline; run stylelint separately)',
+    'Rendered visual output (CSS is reviewed as source; how it actually looks is not)',
     'PageSpeed / Core Web Vitals (needs a deployed preview; AGENTS.md demands 100)',
     'Vendored libraries (scripts/aem.js, *.min.js) — excluded from review and not CVE-audited',
-    'Authored content and Universal Editor models (component-*.json) — not reviewed',
+    'Authored page content (lives in the content source, not this repo)',
     'Deployed config (fstab.yaml, helix-config, CDN/Sidekick settings) — not in the repo'
   ],
 
@@ -306,7 +310,10 @@ export const aemEds: AdapterConfig = {
   coverageThreshold: 80,
   // No framework package: aem.js is vendored. The toolchain versions are the
   // only npm-declared versions whose rule sets change what's worth flagging.
-  versionRelevantPackages: ['eslint', 'stylelint']
+  versionRelevantPackages: ['eslint', 'stylelint'],
+  // Content-migration scripts run by hand against the source site; nothing in
+  // the site imports them.
+  standaloneMatchers: [/^tools\/importer\//, /^helix-importer-ui\//]
 };
 
 // Registry of all known stack adapters, checked in order — first match wins.

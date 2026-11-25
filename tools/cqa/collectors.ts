@@ -3,6 +3,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AdapterConfig } from './config';
 import type { Candidate, Evidence, FileRecord, CollectorStatus, Severity } from './types';
+import { redactSecretValues, ruleAppliesToKind } from './patterns';
 import type { PatternRule } from './patterns';
 import { mapEslintRule } from './eslintMap';
 
@@ -91,12 +92,17 @@ export function collectRegex(
   texts: Map<string, string>
 ): { candidates: Candidate[]; status: CollectorStatus } {
   const byRule = new Map<string, Evidence[]>();
-  const isComment = (l: string) => {
+  // '#' starts a comment in YAML/shell/config, but is a heading in markdown
+  // and a selector prefix in CSS, so it only counts for those kinds.
+  const isComment = (l: string, kind: string) => {
     const t = l.trimStart();
-    return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*');
+    if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return true;
+    return t.startsWith('#') && (kind === 'ci' || kind === 'config' || kind === 'script');
   };
   for (const f of files) {
     if (!f.scanned) continue;
+    const applicable = rules.filter((r) => ruleAppliesToKind(r, f.kind));
+    if (!applicable.length) continue;
     let text = texts.get(f.path);
     if (text === undefined) {
       try {
@@ -108,13 +114,14 @@ export function collectRegex(
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const comment = isComment(line);
-      for (const rule of rules) {
+      const comment = isComment(line, f.kind ?? 'code');
+      for (const rule of applicable) {
         if (comment && !rule.includeComments) continue;
         rule.regex.lastIndex = 0;
         if (rule.regex.test(line)) {
           const list = byRule.get(rule.id) ?? [];
-          list.push({ file: f.path, line: i + 1, snippet: line.trim().slice(0, MAX_SNIPPET) });
+          const shown = rule.redact ? redactSecretValues(line.trim()) : line.trim();
+          list.push({ file: f.path, line: i + 1, snippet: shown.slice(0, MAX_SNIPPET) });
           byRule.set(rule.id, list);
         }
       }

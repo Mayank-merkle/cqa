@@ -281,10 +281,14 @@ export function buildUnits(
     return t;
   };
 
-  const adj = buildImportIndex(repoRoot, scannable.map((f) => join(repoRoot, f.path)));
+  // Only JS/TS files take part in import analysis. CSS, JSON, YAML, HTML,
+  // shell, docs etc. have no imports the TypeScript compiler can follow; they
+  // are reviewed, and are attached to the work unit of their directory below.
+  const code = scannable.filter((f) => (f.kind ?? 'code') === 'code');
+  const adj = buildImportIndex(repoRoot, code.map((f) => join(repoRoot, f.path)));
 
   // Reachability from entry points, purely to identify true orphans.
-  const entries = scannable.filter((f) => f.role === 'entry').map((f) => f.path).sort();
+  const entries = code.filter((f) => f.role === 'entry').map((f) => f.path).sort();
   const visited = new Set<string>();
   const queue = [...entries];
   while (queue.length) {
@@ -294,12 +298,61 @@ export function buildUnits(
     for (const dep of adj.get(cur) ?? []) if (!visited.has(dep)) queue.push(dep);
   }
   const allPaths = scannable.map((f) => f.path);
-  const orphans = allPaths.filter((p) => !visited.has(p));
+  // An orphan is application code under the adapter's srcDir that nothing
+  // reaches. Tests, stories, mocks, tooling config and files outside srcDir
+  // are standalone by nature and would otherwise all be false positives now
+  // that they are in scope.
+  const orphans = code.filter((f) => !visited.has(f.path) && orphanEligible(f, cfg.srcDir, cfg.standaloneMatchers)).map((f) => f.path);
 
   const tokensOf = (p: string) => Math.ceil((byPath.get(p)?.bytes ?? readText(p).length) / cfg.charsPerToken);
-  const clusters = clusterFiles(adj, allPaths);
+  // Cluster on real imports plus synthetic same-directory edges, but report
+  // cross-unit edges from the real imports only — a synthetic edge is not a
+  // dependency and must never reach the reconciliation pass.
+  const clusters = clusterFiles(withSameDirectoryEdges(adj, scannable), allPaths);
   const packed = packClusters(clusters, entries, tokensOf, cfg.unitTokenBudget);
   const units = annotateCrossClusterEdges(packed, adj);
 
   return { units, orphans, texts };
+}
+
+const STANDALONE_CODE = /(?:^|\/)(?:[^/]*\.config\.[cm]?[jt]s|\.[^/]+rc\.[cm]?[jt]s|jest\.setup[^/]*|setupTests?\.[cm]?[jt]s)$|(?:^|\/)(?:tests?|__tests__|e2e|cypress|playwright|\.storybook|\.husky|\.github|\.claude)\//i;
+
+export function orphanEligible(f: Pick<FileRecord, 'path' | 'role'>, srcDir: string, standalone: RegExp[] = []): boolean {
+  if (f.role === 'test' || f.role === 'story' || f.role === 'mock' || f.role === 'generated') return false;
+  if (STANDALONE_CODE.test(f.path) || standalone.some((m) => m.test(f.path))) return false;
+  const dir = srcDir.replace(/^\.\/?|\/+$/g, '');
+  if (dir && !f.path.startsWith(dir + '/')) return false;
+  return true;
+}
+
+// Adds, for clustering only, a chain through the non-code files of each
+// directory, ending at the directory's first code file. A block's CSS, JSON
+// and docs therefore land in the same work unit as the JS they belong to, so
+// the unit pass can see contract drift between them, and directories with no
+// code (workflows, root config) become their own small clusters. A chain
+// (not a star) keeps every node's fan-in at 1, so the hub-exclusion rule in
+// clusterFiles never mistakes this glue for a shared dependency.
+export function withSameDirectoryEdges(
+  adj: Map<string, string[]>,
+  files: Pick<FileRecord, 'path' | 'kind'>[]
+): Map<string, string[]> {
+  const out = new Map<string, string[]>([...adj].map(([k, v]) => [k, [...v]]));
+  const byDir = new Map<string, { code: string[]; other: string[] }>();
+  for (const f of files) {
+    const slash = f.path.lastIndexOf('/');
+    const dir = slash < 0 ? '' : f.path.slice(0, slash);
+    const bucket = byDir.get(dir) ?? { code: [], other: [] };
+    ((f.kind ?? 'code') === 'code' ? bucket.code : bucket.other).push(f.path);
+    byDir.set(dir, bucket);
+  }
+  for (const { code, other } of byDir.values()) {
+    other.sort();
+    code.sort();
+    other.forEach((p, i) => {
+      const next = other[i + 1] ?? code[0];
+      if (!next) return;
+      out.set(p, [...(out.get(p) ?? []), next]);
+    });
+  }
+  return out;
 }

@@ -46,13 +46,20 @@ describe('aem-eds enumerate + graph', () => {
     expect(byPath.get('blocks/hero/hero-helper.js')?.role).toBe('source');
   });
 
-  it('excludes vendored, migration and hidden-directory files', () => {
+  it('excludes vendored libraries and the pipeline’s own output, but reviews tooling config, importer scripts and hidden config', () => {
     expect(byPath.get('scripts/aem.js')?.scanned).toBe(false);
     expect(byPath.get('scripts/jquery.min.js')?.scanned).toBe(false);
-    expect(byPath.get('.eslintrc.js')?.scanned).toBe(false);
-    // directories skipped wholesale never appear
-    expect([...byPath.keys()].some((p) => p.startsWith('tools/importer/'))).toBe(false);
-    expect([...byPath.keys()].some((p) => p.startsWith('.claude/'))).toBe(false);
+    // review-everything: authored tooling and dotfile config are in scope
+    expect(byPath.get('.eslintrc.js')?.scanned).toBe(true);
+    expect(byPath.get('tools/importer/import-home.js')?.scanned).toBe(true);
+    expect(byPath.get('.claude/scratch.js')?.scanned).toBe(true);
+    // CQA's own output directory is never reviewed
+    expect([...byPath.keys()].some((p) => p.startsWith('.claude/cqa/'))).toBe(false);
+  });
+
+  it('records what kind each reviewed file is', () => {
+    expect(byPath.get('head.html')?.kind).toBe('markup');
+    expect(byPath.get('blocks/hero/hero.js')?.kind).toBe('code');
   });
 
   it('follows ./x.js imports (no tsconfig), so a helper joins its block and only the stray file is an orphan', () => {

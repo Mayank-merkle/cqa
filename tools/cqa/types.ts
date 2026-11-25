@@ -1,6 +1,9 @@
 // Common types shared across the Code Quality Analyzer (CQA) pipeline.
 // The deterministic driver produces these; the AI passes consume them.
 
+import type { FileKind } from './scope';
+export type { FileKind } from './scope';
+
 export type Dimension =
   | 'Security'
   | 'Reliability'
@@ -73,6 +76,9 @@ export interface FileRecord {
   bytes: number;
   scanned: boolean;
   skipReason?: string;
+  // What the file is (see scope.ts). Absent on records produced before
+  // review-everything; consumers treat a missing kind as 'code'.
+  kind?: FileKind;
 }
 
 export interface CrossClusterEdge {
@@ -109,7 +115,8 @@ export interface WorkUnit {
 // and what was deliberately excluded (with counts by reason).
 export interface Coverage {
   totalFiles: number;
-  sourceFiles: number; // role === 'source' | 'entry' — the files we review
+  sourceFiles: number; // every file we review (all kinds, not only JS/TS)
+  reviewedByKind?: Record<string, number>; // sourceFiles broken down by FileKind
   excludedFiles: number;
   excludedByReason: Record<string, number>;
   reviewedPct: number; // sourceFiles / totalFiles * 100
