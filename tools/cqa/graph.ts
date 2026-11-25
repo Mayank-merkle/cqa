@@ -18,9 +18,23 @@ function rel(repoRoot: string, abs: string): string {
 
 function loadCompilerOptions(repoRoot: string): ts.CompilerOptions {
   const configPath = ts.findConfigFile(repoRoot, ts.sys.fileExists, 'tsconfig.json');
-  if (!configPath) return {};
+  // No tsconfig (e.g. a plain-JS ES-module project such as an AEM EDS site):
+  // without allowJs the compiler won't resolve `./x.js` to the JS file, so
+  // every import would silently vanish from the graph.
+  if (!configPath) {
+    return {
+      allowJs: true,
+      noEmit: true,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+    };
+  }
   const { config } = ts.readConfigFile(configPath, ts.sys.readFile);
-  return ts.parseJsonConfigFileContent(config, ts.sys, dirname(configPath)).options;
+  // allowJs is forced on even when a tsconfig is found (findConfigFile also
+  // searches ANCESTOR directories, so a JS-only project can inherit an
+  // unrelated one): it only widens resolution to `.js` targets, so TS-only
+  // projects resolve exactly as before.
+  return { ...ts.parseJsonConfigFileContent(config, ts.sys, dirname(configPath)).options, allowJs: true };
 }
 
 function collectSpecifiers(sf: ts.SourceFile): string[] {

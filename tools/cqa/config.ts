@@ -225,10 +225,94 @@ export const awsLambdaCdk: AdapterConfig = {
   versionRelevantPackages: ['aws-cdk-lib', 'constructs', 'aws-lambda', '@types/aws-lambda', 'typescript']
 };
 
+// AEM Edge Delivery Services (EDS / "xwalk" / Universal Editor) adapter,
+// verified against the Lundbeck sites (northera-eds, vyepti-dtc-eds) and the
+// upstream aem-boilerplate they derive from. Shape of these repos:
+//   - vanilla ES modules served as-is: no bundler, no TypeScript, no tsconfig,
+//     no `src/` — code lives in `blocks/<name>/<name>.js`, `scripts/`, `ue/`.
+//   - blocks are loaded at runtime by aem.js via a COMPUTED import
+//     (`import(`${codeBasePath}/blocks/${name}/${name}.js`)`), which no static
+//     analysis can follow — so every block's main file is declared an entry
+//     point below; otherwise the graph would report every block as an orphan.
+//   - `scripts/aem.js` is the vendored Adobe core library ("do not modify"),
+//     and `*.min.js` files are vendored third-party libs: both are excluded
+//     from review (recorded under `notMeasured`, since their CVEs are not
+//     covered by npm audit — they're not in package.json).
+//   - zero runtime dependencies by design, so npm audit runs with
+//     `--omit=dev` (dev tooling never ships to the browser).
+// Detection keys on `scripts/aem.js` (the one file every EDS project has and
+// no other stack does), not on package.json contents.
+export const aemEds: AdapterConfig = {
+  id: 'aem-eds',
+  detect: (repoRoot) =>
+    existsSync(join(repoRoot, 'scripts', 'aem.js')) &&
+    (existsSync(join(repoRoot, 'blocks')) || existsSync(join(repoRoot, 'head.html'))),
+  srcDir: '.',
+  alias: {},
+  extensions: ['.js', '.mjs'],
+
+  entryMatchers: [
+    /^\/blocks\/([^/]+)\/\1\.js$/, // block decorator: blocks/hero/hero.js (loaded by computed import)
+    /^\/scripts\/(scripts|delayed|editor-support|editor-support-rte)\.js$/, // page phases + editor hooks, loaded from head.html / scripts.js
+    /^\/ue\/scripts\/ue\.js$/, // Universal Editor instrumentation
+    /^\/tools\/.*\/(sidekick|quick-edit|palette)\.js$/ // Sidekick / quick-edit plugins, loaded by the Sidekick
+  ],
+
+  skip: [
+    { pattern: /(^|\/)node_modules\//, reason: 'dependency' },
+    { pattern: /(^|\/)\.[^/]+\//, reason: 'tooling/hidden directory (.git, .claude, .agents, .github, ...)' },
+    { pattern: /\.min\.m?js$/, reason: 'vendored minified library' },
+    { pattern: /\.bundle\.m?js$/, reason: 'generated bundle' },
+    { pattern: /^scripts\/aem\.js$/, reason: 'vendored AEM core library (do not modify)' },
+    { pattern: /^tools\/importer\//, reason: 'content-migration tooling (not served to visitors)' },
+    { pattern: /^helix-importer-ui\//, reason: 'content-migration tooling (not served to visitors)' },
+    { pattern: /^(page-migrations|patches|docs|drafts|tests)\//, reason: 'non-runtime (migration data, patches, docs, drafts, tests)' },
+    { pattern: /(^|\/)coverage\//, reason: 'test coverage output' },
+    { pattern: /(^|\/)[\w.-]+\.config\.m?js$/, reason: 'tooling config' },
+    { pattern: /(^|\/)\.[^/]+\.(c|m)?js$/, reason: 'tooling config (dotfile, e.g. .eslintrc.js)' },
+    { pattern: /\.d\.ts$/, reason: 'type declaration' },
+    { pattern: /\.(test|spec)\.m?js$/, reason: 'test file' },
+    { pattern: /\/__mocks__\//, reason: 'test mock' }
+  ],
+
+  // Block files are small and many; a larger budget packs several tightly-
+  // coupled blocks per unit rather than one unit per block.
+  charsPerToken: 4,
+  unitTokenBudget: 12000,
+
+  notMeasured: [
+    'Test coverage % (no unit-test runner in these projects; only a11y smoke tests)',
+    'Exact duplication %',
+    'CSS quality (blocks/**/*.css and styles/ are not part of the JS pipeline; run stylelint separately)',
+    'PageSpeed / Core Web Vitals (needs a deployed preview; AGENTS.md demands 100)',
+    'Vendored libraries (scripts/aem.js, *.min.js) — excluded from review and not CVE-audited',
+    'Authored content and Universal Editor models (component-*.json) — not reviewed',
+    'Deployed config (fstab.yaml, helix-config, CDN/Sidekick settings) — not in the repo'
+  ],
+
+  // `--no-install` so a checkout without node_modules degrades to a recorded
+  // "eslint did not run" instead of npx downloading an unpinned eslint that
+  // cannot read the project's flat config. Explicit dirs (not `.`) because
+  // these repos' own `lint:js` lints JSON too, which isn't ours to consume.
+  // `linebreak-style` is turned off for this run only: the projects enforce LF
+  // (and git normalizes it on commit), but a Windows checkout with
+  // core.autocrlf yields CRLF files, so the rule flags every line of every
+  // file (8,856 hits on northera-eds) — a checkout artifact, not code quality.
+  collectors: { regex: true, eslint: true, npmAudit: true, orphans: true, testCoverage: false },
+  eslintCmd: 'npx --no-install eslint "blocks/**/*.js" "scripts/**/*.js" --rule "linebreak-style: off" --format json',
+  npmAuditCmd: 'npm audit --omit=dev --json',
+  testCoverageCmd: 'npm test -- --coverage --coverageReporters=json-summary',
+  coverageSummaryPath: 'coverage/coverage-summary.json',
+  coverageThreshold: 80,
+  // No framework package: aem.js is vendored. The toolchain versions are the
+  // only npm-declared versions whose rule sets change what's worth flagging.
+  versionRelevantPackages: ['eslint', 'stylelint']
+};
+
 // Registry of all known stack adapters, checked in order — first match wins.
 // Add a new adapter here (e.g. a WordPress config) to extend the pipeline to
 // another stack; nothing else in the pipeline needs to change.
-export const adapters: AdapterConfig[] = [nextContentful, awsLambdaCdk];
+export const adapters: AdapterConfig[] = [nextContentful, awsLambdaCdk, aemEds];
 
 export function detectAdapter(repoRoot: string): AdapterConfig {
   const match = adapters.find((a) => a.detect(repoRoot));

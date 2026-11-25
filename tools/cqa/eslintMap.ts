@@ -22,9 +22,13 @@ export function mapEslintRule(
   if (id === '@next/next/no-html-link-for-pages') return { dimension: 'Reliability', severity: 'Medium' };
   if (id.startsWith('@next/next/')) return { dimension: 'Maintainability', severity: isError ? 'Medium' : 'Low' };
 
-  if (/no-eval|no-implied-eval|no-danger|detect-|security\//.test(id)) {
+  if (/no-eval|no-implied-eval|no-danger|detect-|security\/|^secure-coding\//.test(id)) {
     return { dimension: 'Security', severity: 'High' };
   }
+  // eslint-plugin-xwalk checks Universal Editor field/component model
+  // validity; a violation breaks authoring, not just style.
+  if (id.startsWith('xwalk/')) return { dimension: 'Reliability', severity: 'Medium' };
+  if (id === 'import/no-unresolved' || id === 'import/no-cycle') return { dimension: 'Reliability', severity: 'Medium' };
   if (id.includes('no-explicit-any') || id.includes('no-unsafe')) {
     return { dimension: 'Maintainability', severity: 'Medium' };
   }

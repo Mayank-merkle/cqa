@@ -243,8 +243,9 @@ rather than exhaustive:
 Each adapter defines its own list:
 `nextContentful` → `next`, `react`, `typescript`, `next-auth`;
 `awsLambdaCdk` → `aws-cdk-lib`, `constructs`, `aws-lambda`,
-`@types/aws-lambda`, `typescript`. At 2 calls/package, that's at most 8 calls
-per run for either stack.
+`@types/aws-lambda`, `typescript`; `aemEds` → `eslint`, `stylelint` (aem.js is
+vendored, so there is no framework package to ground against). At 2
+calls/package, that's at most 8 calls per run for any stack.
 
 ### Does the pipeline require a Context7 API key?
 

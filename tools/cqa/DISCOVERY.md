@@ -94,6 +94,40 @@ separate passes — run exactly one per unit, matching its stack.
 - Deprecated-by-version CDK/AWS SDK v2 vs v3 API usage for the versions this
   repo runs
 
+### Look for (stack: `aem-eds`)
+AEM Edge Delivery Services site: vanilla ES modules, no build step, blocks in
+`blocks/<name>/<name>.js` exporting `decorate(block)`, loaded at runtime by
+`aem.js` through a computed `import()`. The project's own `AGENTS.md` is the
+authority on conventions — its hard constraints are in the project-docs brief's
+`rules`; check them actively.
+- Block decoration that rebuilds the DOM from scratch (`innerHTML`, replacing
+  `block.children`) instead of transforming the delivered DOM in place — losing
+  Universal Editor instrumentation (`data-aue-*`) and re-creating `<picture>` /
+  headings the backend already optimized
+- Authored/CMS/query-index content or URL params written into the page without
+  sanitization (`innerHTML`, `insertAdjacentHTML`) — note `dompurify` is often
+  vendored in `scripts/`; check whether it's actually applied on that path
+- Work that belongs in a later loading phase done eagerly: martech/analytics,
+  third-party SDKs or large libraries (jQuery, pdf-lib) loaded from
+  `scripts.js` / a block's top level instead of `delayed.js` or on interaction
+  — this directly threatens the project's PageSpeed-100 requirement
+- Layout thrash and unbounded listeners: scroll/resize/mutation handlers that
+  read layout and write styles every event, observers or listeners never
+  disconnected when a block is re-decorated
+- Network calls with no error path or timeout (`fetch` of `query-index.json`,
+  form/API endpoints), leaving a block blank or throwing during page load
+- Hard-coded user-facing strings, locale-specific text, or environment-specific
+  hosts/paths (violates the localization and no-hard-coded-environment rules)
+- Accessibility regressions the DOM code introduces: interactive `div`/`span`
+  with no role/keyboard handling, missing `alt`, focus not managed in
+  modals/menus/carousels, heading levels skipped by generated markup
+- Dead or half-wired code: helper modules a block never imports, a monolithic
+  block that re-implements logic its own sibling modules already contain
+- Block ↔ CSS/model contract drift: classes or cell positions the JS expects
+  that the block's CSS or `models/*.json` field definitions don't provide
+- Logic duplicated across blocks (and, in a fleet, across sites) that belongs
+  in `scripts/utils.js`
+
 A per-file pass (`FILE_REVIEW.md`) already reviewed every file in this unit on
 its own. Spend this pass on what only shows up when the unit's files are read
 **together** — how they call each other, shared state, inconsistent handling of
