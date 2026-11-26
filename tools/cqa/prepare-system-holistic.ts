@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MonorepoManifest } from './monorepo';
-import { countReviewedFiles, readFileReviewFindings } from './monorepo';
+import { countReviewedFiles, readAdapterlessFindings } from './monorepo';
+import { readDepth } from './depth';
 
 // Builds the compressed input for SYSTEM_HOLISTIC.md (code, deterministic),
 // the same role prepare-holistic.ts plays for the per-workspace HOLISTIC.md
@@ -62,13 +63,14 @@ function main() {
       candidates: w.candidates,
       fileReviewFiles: w.fileReviewFiles,
       fileReviewReviewed: countReviewedFiles(w.root),
+      depthTier: w.adapterId ? readDepth(join(w.root, '.claude', 'cqa'))?.tier : undefined,
     })),
     unitSummaries: collectUnitSummaries(manifest),
     // Adapter-less workspaces have no judgment pass, so their raw per-file
     // findings (unjudged) are the only AI signal on them; cap like the others.
     unmatchedFileFindings: manifest.workspaces
       .filter((w) => !w.adapterId)
-      .flatMap((w) => readFileReviewFindings(w.root, w.workspace))
+      .flatMap((w) => readAdapterlessFindings(w.root, w.workspace))
       .slice(0, MAX_UNMATCHED_FINDINGS),
     // Clusters (cross-workspace first), not raw pairwise blocks: a file copied
     // into 8 lambdas is ONE cluster here, not 28 pairs. Falls back to raw blocks

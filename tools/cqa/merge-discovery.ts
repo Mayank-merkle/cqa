@@ -67,11 +67,25 @@ function readDirFindings(dir: string): any[] {
   return out;
 }
 
+// An adapter-less monorepo workspace gets only the per-file pass (Phase B of
+// run-cqa.md), so it has files/*.findings.json and a `generic` manifest but no
+// units/ directory. Its per-file findings are merged on their own so they can go
+// through discovery-judgment like every other workspace's findings, instead of
+// staying unjudged leads.
+export function isFilesOnlyWorkspace(dir: string): boolean {
+  if (existsSync(join(dir, 'units')) || !existsSync(join(dir, 'files'))) return false;
+  try {
+    return readJSON(join(dir, 'manifest.json'))?.stack === 'generic';
+  } catch {
+    return false;
+  }
+}
+
 function main() {
   const repoRoot = process.argv[2] ?? process.cwd();
   const dir = join(repoRoot, '.claude', 'cqa');
   const unitsDir = join(dir, 'units');
-  if (!existsSync(unitsDir)) {
+  if (!existsSync(unitsDir) && !isFilesOnlyWorkspace(dir)) {
     console.error('[cqa] no .claude/cqa/units dir — run the discovery pass in Claude Code first');
     process.exit(1);
   }

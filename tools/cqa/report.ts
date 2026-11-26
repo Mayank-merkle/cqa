@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { depthSummary, readDepth, skippedStages, type DepthPlan } from './depth';
 import { join } from 'node:path';
 import type { Coverage, Dimension, JudgedFinding, Severity } from './types';
 import type { Grade } from './scoring';
@@ -68,6 +69,28 @@ interface ReportInput {
   cost?: CostData;
   testCoverage?: TestCoverageData;
   storybookGaps?: StorybookGap[];
+  depth?: DepthPlan; // which stages ran for this workspace (see depth.ts)
+}
+
+// A collector that did not run leaves no trace in the findings: no ESLint
+// results looks the same as clean code, and a failed npm audit just means the
+// "Vulnerable dependencies" section never appears. List each one under "Not
+// measured this run" so absence is never mistaken for a clean result. The raw
+// tool error can be a screenful (ESLint prints its whole help text), so keep
+// the useful first line, and say plainly the one cause that is a config gap.
+const COLLECTOR_LABELS: Record<string, string> = { 'npm-audit': 'Dependency vulnerability scan (npm audit)', eslint: 'ESLint static analysis' };
+
+export function skippedCollectorNotes(collectors: { id: string; ran: boolean; note?: string }[] | undefined): string[] {
+  const out: string[] = [];
+  for (const c of collectors ?? []) {
+    if (c.ran !== false || !COLLECTOR_LABELS[c.id]) continue;
+    const raw = String(c.note ?? '').replace(/^did not run:\s*/, '');
+    const detail = /couldn.t find an eslint\.config|no eslint configuration|eslintrc/i.test(raw)
+      ? 'this workspace has no ESLint configuration file, so no lint findings were collected (this is not a clean lint result)'
+      : raw.split(/\r?\n/).map((l) => l.trim()).find(Boolean)?.slice(0, 200) ?? 'did not run';
+    out.push(`${COLLECTOR_LABELS[c.id]} — ${detail}`);
+  }
+  return out;
 }
 
 function esc(s: string): string {
@@ -208,6 +231,18 @@ function budgetBannerHtml(budget: BudgetData): string {
     scoring/reporting on everything already collected, so this report is based on a <strong>partial</strong> scan, not the full one.</p>
     ${budget.skipped ? `<p>${esc(budget.skipped)}</p>` : ''}
   </div>`;
+}
+
+function depthSectionHtml(depth: DepthPlan): string {
+  const skipped = skippedStages(depth);
+  const rows = skipped.map((x) => `<tr><td>${esc(x.stage)}</td><td>${esc(x.reason)}</td></tr>`).join('');
+  return `<section>
+    <h2>Review depth</h2>
+    <div class="card">
+      <p><strong>${depth.tier === 'light' ? 'Light' : 'Full'} review.</strong> ${esc(depthSummary(depth))}</p>
+      ${skipped.length ? `<table class="exclusion-table"><thead><tr><th>Stage not run</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    </div>
+  </section>`;
 }
 
 function costSectionHtml(cost: CostData): string {
@@ -564,6 +599,8 @@ export function renderReport(input: ReportInput): string {
     </details>
   </section>
 
+  ${input.depth ? depthSectionHtml(input.depth) : ''}
+
   <section>
     <h2>Coverage</h2>
     <div class="card">
@@ -641,11 +678,8 @@ function main() {
   // findings with no other trace in the report — the "Vulnerable dependencies"
   // section just silently never appears. Surface it the same way test-coverage
   // failure already is, via the "Not measured this run" list.
-  const npmAuditStatus = manifest.collectors?.find((c: { id: string }) => c.id === 'npm-audit');
-  const coverage: Coverage =
-    npmAuditStatus && npmAuditStatus.ran === false
-      ? { ...manifest.coverage, notMeasured: [...manifest.coverage.notMeasured, `Dependency vulnerability scan (npm audit) — ${npmAuditStatus.note}`] }
-      : manifest.coverage;
+  const skippedNotes = skippedCollectorNotes(manifest.collectors);
+  const coverage: Coverage = skippedNotes.length ? { ...manifest.coverage, notMeasured: [...manifest.coverage.notMeasured, ...skippedNotes] } : manifest.coverage;
   const holistic = tryJSON(join(dir, 'holistic.json'), { observations: [] });
   const cost: CostData | undefined = tryJSON(join(dir, 'cost.json'), undefined);
   const testCoverage: TestCoverageData | undefined = tryJSON(join(dir, 'coverage-summary.json'), undefined);
@@ -672,9 +706,14 @@ function main() {
     })),
   };
 
-  const executiveSummary = holistic.observations?.[0]?.assessment ?? 'No holistic synthesis available for this run.';
+  const depth = readDepth(dir);
+  const executiveSummary =
+    holistic.observations?.[0]?.assessment ??
+    (depth && depth.tier === 'light'
+      ? `${depthSummary(depth)} No holistic synthesis was run for this workspace.`
+      : 'No holistic synthesis available for this run.');
 
-  const html = renderReport({ score, findings, dismissed, executiveSummary, coverage, cost, testCoverage, storybookGaps });
+  const html = renderReport({ score, findings, dismissed, executiveSummary, coverage, cost, testCoverage, storybookGaps, depth });
   writeFileSync(join(dir, 'report.html'), html);
   console.log(`[cqa] report.html written (${findings.length} scored findings, grade ${score.overall.grade})`);
 }

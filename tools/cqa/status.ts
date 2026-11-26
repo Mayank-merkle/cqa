@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { appendLedger, FLEET } from './cost-ledger';
 
 // Pipeline status table, computed from what is actually on disk — not from the
 // orchestrating agent's memory. Run with no subcommand to print the current
@@ -8,7 +9,9 @@ import { join } from 'node:path';
 //
 //   status.ts <repo>                         print the table (also writes status.md)
 //   status.ts <repo> tasks                   print the task-list items (JSON) for the session's task tool
-//   status.ts <repo> tokens <n>             add n subagent tokens to the running budget total
+//   status.ts <repo> tokens <n> [--ws <workspace>] [--stage <stage>]
+//                                           add n subagent tokens to the running budget total; with --ws/--stage
+//                                           also record them in cost-ledger.json for the per-workspace cost report
 //   status.ts <repo> cap <usd>               set the budget cap (default 100)
 //   status.ts <repo> note <step> <text>      progress detail for a step with no per-batch output
 //   status.ts <repo> done <step> [detail]    mark a step with no output file done (0, 1, 12)
@@ -226,12 +229,20 @@ export function buildTasks(rows: Row[]): Task[] {
   });
 }
 
-function loadState(dir: string): StatusState {
+export function loadState(dir: string): StatusState {
   return { ...emptyState(), ...(readJSON(join(dir, 'status.json')) ?? {}) };
 }
-function saveState(dir: string, s: StatusState) {
+export function saveState(dir: string, s: StatusState) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'status.json'), JSON.stringify(s, null, 2));
+}
+// Add subagent tokens to the running budget total (fleet.ts uses this when it
+// attributes a task's tokens to its workspaces).
+export function addTokens(dir: string, n: number): StatusState {
+  const s = loadState(dir);
+  s.tokens += n;
+  saveState(dir, s);
+  return s;
 }
 
 function main() {
@@ -253,6 +264,17 @@ function main() {
       process.exit(1);
     }
     state.tokens += n;
+    // Optional attribution for the per-workspace cost report:
+    //   status.ts <repo> tokens <n> --ws <workspace> --stage <stage>
+    const flagVal = (name: string) => {
+      const i = rest.indexOf(name);
+      return i >= 0 ? rest[i + 1] : undefined;
+    };
+    const stage = flagVal('--stage');
+    const ws = flagVal('--ws');
+    if (stage || ws) {
+      appendLedger(repoRoot, [{ stage: stage ?? 'unspecified', workspace: ws ?? FLEET, tokens: n, at: new Date().toISOString() }]);
+    }
   } else if (cmd === 'cap') {
     const n = Number(a);
     if (!Number.isFinite(n) || n <= 0) {

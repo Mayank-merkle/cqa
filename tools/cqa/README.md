@@ -259,8 +259,47 @@ visible. Adapter-matched workspaces then go on through judgment, scoring and
 their own report. Workspaces with no matching adapter get a minimal
 `stack: "generic"` manifest (one work unit holding all their files, written by
 `monorepo.ts`) so the same pass can run, and stop there: their findings are
-**unjudged** and unscored, shown in a separate fleet-report section and passed
-to the system-holistic pass as `unmatchedFileFindings`.
+unscored and never reconciled or refuted. `merge-discovery.ts` accepts a
+workspace with no `units/` directory, so their per-file findings can still go
+through discovery-judgment; the fleet report then shows them as judged
+(confirmed / needs-context) rather than as unjudged leads, in a separate
+section, and the system-holistic pass receives them as `unmatchedFileFindings`
+with a `judged` flag.
+
+**Fleet orchestration (`fleet.ts`).** Phase B used to be a recipe the
+orchestrating agent improvised — and the first fleet run lost a batch that was
+never dispatched and produced no per-workspace cost. `fleet.ts` makes the plan
+an artifact on disk:
+
+| Command | Does |
+|---|---|
+| `depth` | writes `depth.json` per matched workspace (full or light, and why) |
+| `plan <stage>` | runs the stage's prepare script per workspace, splits into chunks of at most 40, packs chunks from different workspaces into dispatches of at most 45 items, writes `fleet/<stage>.tasks.json` |
+| `prompt <stage> <taskId>` | the standard subagent prompt for one task |
+| `status <stage>` | which tasks have all their outputs; exits non-zero and names the missing ones |
+| `merge <stage> [--apply]` | per workspace: repair bare backslashes, check every id has exactly one verdict, write the canonical file, run the apply script |
+| `tokens <stage> <taskId> <n>` | attribute a dispatch's tokens to its workspaces (proportional to items), into `cost-ledger.json` |
+| `cost` | per-workspace and fleet `cost.json` from the ledger; tokens budgeted without attribution are reported as such |
+| `briefs` | give every matched workspace a version/docs brief (copied from the fleet brief, or explicitly empty) |
+
+Stages: `judgment`, `discovery-judgment`, `reconciliation`, `refute`, `holistic`.
+`status.ts <repo> tokens <n> --ws <workspace> --stage <stage>` attributes spend
+for stages that are not packed (per-file review, discovery).
+
+**Review depth.** Every matched workspace gets per-file review, discovery,
+static judgment and discovery-judgment. Only workspaces with two or fewer work
+units are "light" and skip reconciliation, holistic and refutation (`depth.ts`).
+The old rule also skipped discovery-judgment for them, which left their
+AI-found findings unjudged and unscored and made them grade better than large
+workspaces with the same kind of problems; in a real 28-workspace run every
+grade ended up E once those findings were judged. The decision is written to
+`depth.json`, rendered as a "Review depth" section in each workspace report,
+and shown as a column in the fleet table.
+
+**Collectors that did not run.** A collector that failed (no ESLint config, a
+failed `npm audit`) is listed under "Not measured this run" in that
+workspace's report, so an absence of findings is never mistaken for a clean
+result.
 
 ## Extending it
 

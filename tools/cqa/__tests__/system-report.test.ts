@@ -43,6 +43,17 @@ describe('renderSystemReport', () => {
     expect(complete).not.toContain('(incomplete)');
   });
 
+  it('shows the review depth of each workspace so a light one is not mistaken for a fully reviewed one', () => {
+    const m = baseManifest();
+    m.workspaces[0] = { ...m.workspaces[0], depthTier: 'light' };
+    const html = renderSystemReport(m);
+    expect(html).toContain('<th>Review depth</th>');
+    expect(html).toContain('no reconciliation, holistic or refutation');
+    expect(html).toContain('per-file only'); // the adapter-less workspace
+    m.workspaces[0].depthTier = 'full';
+    expect(renderSystemReport(m)).not.toContain('no reconciliation, holistic or refutation');
+  });
+
   it('lists unjudged per-file findings for adapter-less workspaces, most severe first, and says they are unjudged', () => {
     const m = baseManifest();
     m.workspaces[1] = { ...m.workspaces[1], fileReviewFiles: 8, fileReviewBatches: 1, fileReviewReviewed: 8 };

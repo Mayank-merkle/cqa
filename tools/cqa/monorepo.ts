@@ -92,6 +92,9 @@ export interface WorkspaceSummary {
   // Filled in by system-report.ts at render time from each workspace's
   // files/*.findings.json — files actually reviewed, to compare with the plan.
   fileReviewReviewed?: number;
+  // Filled in by system-report.ts from each workspace's depth.json: whether it got
+  // the full pipeline or the light one (see depth.ts).
+  depthTier?: 'full' | 'light';
 }
 
 export interface DependencyDriftEntry {
@@ -224,6 +227,7 @@ export interface FileReviewFinding {
   category?: string;
   description?: string;
   confidence?: string;
+  judged?: boolean; // true when it went through discovery-judgment (see readAdapterlessFindings)
 }
 
 // Raw per-file findings for one workspace, tagged with the workspace id. Used
@@ -252,6 +256,30 @@ export function readFileReviewFindings(workspaceRoot: string, workspaceId: strin
     }
   }
   return out;
+}
+
+// What the fleet report should show for an adapter-less workspace. Once its
+// per-file findings have been through discovery-judgment (merge-discovery.ts
+// handles a workspace with no units/ directory) the judged result is used:
+// confirmed findings, plus the ones still needing context, marked as such.
+// Otherwise the raw per-file findings are returned, flagged as unjudged.
+export function readAdapterlessFindings(workspaceRoot: string, workspaceId: string): FileReviewFinding[] {
+  const judged = readJSONSafe(join(workspaceRoot, '.claude', 'cqa', 'discovery-findings.judged.json'));
+  if (judged && (Array.isArray(judged.confirmed) || Array.isArray(judged.needsContext))) {
+    const map = (f: any, confidence: string): FileReviewFinding => ({
+      workspace: workspaceId,
+      file: String(f?.evidence?.[0]?.file ?? ''),
+      line: typeof f?.evidence?.[0]?.line === 'number' ? f.evidence[0].line : undefined,
+      severity: f?.severity,
+      dimension: f?.dimension,
+      category: f?.category,
+      description: f?.description,
+      confidence,
+      judged: true,
+    });
+    return [...(judged.confirmed ?? []).map((f: any) => map(f, 'CONFIRMED')), ...(judged.needsContext ?? []).map((f: any) => map(f, 'NEEDS_CONTEXT'))].filter((f) => f.file);
+  }
+  return readFileReviewFindings(workspaceRoot, workspaceId).map((f) => ({ ...f, judged: false }));
 }
 
 function readScannedFileTexts(workspaceRoot: string, cfg: EnumerateConfig): { path: string; text: string }[] {

@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readDepth } from './depth';
 import { join } from 'node:path';
 import type { MonorepoManifest, WorkspaceSummary, DependencyDriftEntry, FleetPostureEntry } from './monorepo';
-import { countReviewedFiles, readFileReviewFindings } from './monorepo';
+import { countReviewedFiles, readAdapterlessFindings } from './monorepo';
 import type { FileReviewFinding } from './monorepo';
 import type { DuplicateBlock, DuplicateCluster, DuplicationSummary } from './duplication';
 import type { CrossServiceEdge } from './cross-service';
@@ -52,6 +53,12 @@ function fileReviewCell(w: WorkspaceSummary): string {
   return `<span${short ? ' class="unmatched"' : ''}>${reviewed} / ${w.fileReviewFiles}${short ? ' (incomplete)' : ''}</span>`;
 }
 
+function depthCell(w: WorkspaceSummary): string {
+  if (!w.adapterId) return '<span class="unmatched">per-file only</span>';
+  if (w.depthTier === 'light') return 'light <span class="unmatched">(no reconciliation, holistic or refutation)</span>';
+  return w.depthTier === 'full' ? 'full' : '—';
+}
+
 function workspaceTableHtml(workspaces: WorkspaceSummary[]): string {
   const rows = workspaces
     .map((w) => {
@@ -65,13 +72,14 @@ function workspaceTableHtml(workspaces: WorkspaceSummary[]): string {
         <td>${w.sourceFiles}</td>
         <td>${w.workUnits ?? '—'}</td>
         <td>${fileReviewCell(w)}</td>
+        <td>${depthCell(w)}</td>
         <td>${w.candidates ?? '—'}</td>
         <td>${status}</td>
       </tr>`;
     })
     .join('\n');
   return `<table class="fleet-table">
-    <thead><tr><th>Workspace</th><th>Adapter</th><th>Source files</th><th>Work units</th><th>Files reviewed (per-file pass)</th><th>Candidates</th><th></th></tr></thead>
+    <thead><tr><th>Workspace</th><th>Adapter</th><th>Source files</th><th>Work units</th><th>Files reviewed (per-file pass)</th><th>Review depth</th><th>Candidates</th><th></th></tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
 }
@@ -190,7 +198,14 @@ function unmatchedFindingsHtml(findings: FileReviewFinding[]): string {
     )
     .join('\n');
   const more = sorted.length > MAX_UNMATCHED_FINDINGS ? `<p class="empty">...and ${sorted.length - MAX_UNMATCHED_FINDINGS} more.</p>` : '';
-  return `<p class="empty">Single-file review only: these findings were NOT put through judgment, reconciliation or refutation, and are not scored. Treat them as leads to verify.</p>
+  const judgedCount = findings.filter((f) => f.judged).length;
+  const note =
+    judgedCount === findings.length
+      ? 'Single-file review plus discovery-judgment: each finding was re-checked against the code by a skeptical pass. They were NOT reconciled or refuted and are not scored, because these workspaces have no adapter.'
+      : judgedCount === 0
+        ? 'Single-file review only: these findings were NOT put through judgment, reconciliation or refutation, and are not scored. Treat them as leads to verify.'
+        : `${judgedCount} of ${findings.length} findings went through discovery-judgment; the rest are unjudged leads. None are reconciled, refuted or scored.`;
+  return `<p class="empty">${note}</p>
   <table class="fleet-table"><thead><tr><th>Severity</th><th>Confidence</th><th>Location</th><th>Category</th><th>Description</th></tr></thead><tbody>${rows}</tbody></table>${more}`;
 }
 
@@ -329,12 +344,13 @@ function main() {
   const unmatchedFindings: FileReviewFinding[] = [];
   for (const w of manifest.workspaces) {
     w.fileReviewReviewed = countReviewedFiles(w.root);
-    if (!w.adapterId) unmatchedFindings.push(...readFileReviewFindings(w.root, w.workspace));
+    w.depthTier = readDepth(join(w.root, '.claude', 'cqa'))?.tier;
+    if (!w.adapterId) unmatchedFindings.push(...readAdapterlessFindings(w.root, w.workspace));
   }
 
   const html = renderSystemReport(manifest, holistic, unmatchedFindings);
   writeFileSync(join(dir, 'report.html'), html);
-  console.log(`[cqa] ${join(dir, 'report.html')} written (${manifest.workspaces.length} workspaces, ${manifest.duplication.length} duplicate blocks, ${manifest.crossService.length} cross-service edges)`);
+  console.log(`[cqa] ${join(dir, 'report.html')} written (${manifest.workspaces.length} workspaces, ${manifest.duplicationClusters?.length ?? manifest.duplication.length} duplicate ${manifest.duplicationClusters ? `clusters (${manifest.duplication.length} raw pairwise blocks)` : 'blocks'}, ${manifest.crossService.length} cross-service edges)`);
 }
 
 if (require.main === module) {

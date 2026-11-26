@@ -19,16 +19,23 @@ per-workspace `report.html` — this is additive, system-level context.
   review pass (Step 3.7) actually covered vs. planned; a gap means that
   workspace's findings are incomplete, so say so rather than treating it as
   clean.
+  `depthTier` is `full` for a workspace that ran every stage and `light` for one
+  with two or fewer work units, which skipped reconciliation, holistic and
+  refutation (its findings were still judged and scored). Do not read a light
+  workspace's smaller finding count as "cleaner": it had less cross-unit analysis.
   An `adapterId: null` entry (`reason` explains why) got mechanical
-  duplication/cross-service scanning plus the per-file review pass only — no
-  judgment, reconciliation, scoring or own report. Treat these as real,
+  duplication/cross-service scanning plus the per-file review pass, and its
+  per-file findings may have been through discovery-judgment (see `judged`
+  below) — but no static judgment, reconciliation, scoring or own report. Treat these as real,
   relevant code (e.g. a standalone Contentful-migration script directory is
   still part of the system), not as noise to ignore.
-- `unmatchedFileFindings` — the raw, UNJUDGED per-file findings for those
-  adapter-less workspaces (`{ workspace, file, line, severity, category,
-  description, confidence }`, capped). They are leads, not confirmed
-  defects: mention only ones that matter at system level and say they are
-  unjudged.
+- `unmatchedFileFindings` — the per-file findings for those adapter-less
+  workspaces (`{ workspace, file, line, severity, category, description,
+  confidence, judged }`, capped). `judged: true` means the finding was
+  re-checked against the code by the discovery-judgment pass (`confidence` is
+  then `CONFIRMED` or `NEEDS_CONTEXT`); `judged: false` means it is a raw,
+  unjudged lead. Neither kind is reconciled, refuted or scored. Mention only the
+  ones that matter at system level, and say which kind they are.
 - `unitSummaries` — every workspace's own one-line-per-unit summaries,
   flattened to `{ workspace, unitId, summary }`, so you know what each part
   of each service actually does without reading source.
@@ -98,8 +105,8 @@ Rules (same as `HOLISTIC.md`):
 - Explicitly mention unmatched (`adapterId: null`) workspaces somewhere in
   the output if they participated in any duplication/cross-service finding,
   and note in `overallNarrative` how many workspaces got mechanical-only
-  scanning versus full review, so a reader knows the coverage shape of this
-  report.
+  scanning, how many got a light review and how many a full one (use
+  `depthTier`), so a reader knows the coverage shape of this report.
 
 ## Output (write to `.claude/cqa/system-holistic.json`)
 
