@@ -273,8 +273,11 @@ an artifact on disk:
 
 | Command | Does |
 |---|---|
+| `estimate` | Phase B token and dollar estimate from the Phase A manifest (`estimate.ts`; the scan prints a one-liner) |
+| `overview` | every stage: workspaces taking part, tasks done, workspaces merged |
 | `depth` | writes `depth.json` per matched workspace (full or light, and why) |
-| `plan <stage>` | runs the stage's prepare script per workspace, splits into chunks of at most 40, packs chunks from different workspaces into dispatches of at most 45 items, writes `fleet/<stage>.tasks.json` |
+| `plan <stage>` | runs the stage's prepare script per workspace, splits into chunks of at most 40, packs chunks from different workspaces into dispatches of at most 45 items, writes `fleet/<stage>.tasks.json`; refuses when a prerequisite stage has not been merged; resumes after an interruption for `file-review` and `discovery` |
+| `dispatch <stage>` | a short prompt per task still missing output; the subagent fetches its full prompt itself, so the orchestrator never pastes long paths |
 | `prompt <stage> <taskId>` | the standard subagent prompt for one task |
 | `status <stage>` | which tasks have all their outputs; exits non-zero and names the missing ones |
 | `merge <stage> [--apply]` | per workspace: repair bare backslashes, check every id has exactly one verdict, write the canonical file, run the apply script |
@@ -282,7 +285,8 @@ an artifact on disk:
 | `cost` | per-workspace and fleet `cost.json` from the ledger; tokens budgeted without attribution are reported as such |
 | `briefs` | give every matched workspace a version/docs brief (copied from the fleet brief, or explicitly empty) |
 
-Stages: `judgment`, `discovery-judgment`, `reconciliation`, `refute`, `holistic`.
+Stages, in pipeline order: `file-review`, `discovery`, `judgment`, `discovery-judgment`, `reconciliation`, `holistic`, `refute`.
+`plan` enforces what each needs (`discovery` ← `file-review`; `discovery-judgment` ← both; `reconciliation` ← `discovery`; `holistic` ← `discovery`, `judgment`; `refute` ← `judgment`, `discovery-judgment`, `reconciliation`), using a merged marker written by a clean `merge`. The estimate's per-item costs (about 15k tokens per file reviewed, 94k per work unit, 3k per judged finding) were measured on one fleet and are a planning figure.
 `status.ts <repo> tokens <n> --ws <workspace> --stage <stage>` attributes spend
 for stages that are not packed (per-file review, discovery).
 

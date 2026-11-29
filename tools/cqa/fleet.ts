@@ -5,6 +5,7 @@ import { DEPTH_STAGES, depthSummary, planDepth, readDepth, writeDepth, type Dept
 import { alreadyRecorded, appendLedger, attribute, buildCostJson, readLedger, rollup, stageBreakdown, type LedgerEntry } from './cost-ledger';
 import { parseAiJson } from './validate-ai-output';
 import { addTokens, loadState } from './status';
+import { estimateFleet, renderEstimate } from './estimate';
 
 // Fleet orchestration for monorepo mode. Phase B of run-cqa.md used to be a
 // loose recipe the orchestrating agent improvised: split each AI stage's input
@@ -13,10 +14,14 @@ import { addTokens, loadState } from './status';
 // back per workspace, and attribute the spend. Improvised, that lost a batch
 // (never dispatched, noticed only at merge) and produced no per-workspace cost.
 // This tool makes the plan an artifact on disk, so "what is missing" is a
-// question the filesystem answers.
+// question the filesystem answers, and it refuses to plan a stage whose inputs
+// an earlier stage has not produced yet.
 //
 //   fleet.ts <root> depth                          decide + write depth.json for every matched workspace
-//   fleet.ts <root> plan <stage> [--max-chunk N] [--max-task N] [--reset] [--only id,id]
+//   fleet.ts <root> estimate                       Phase B cost estimate from the Phase A manifest
+//   fleet.ts <root> overview                       every stage: planned, tasks done, merged
+//   fleet.ts <root> plan <stage> [--max-chunk N] [--max-task N] [--reset] [--only id,id] [--ignore-order]
+//   fleet.ts <root> dispatch <stage>               short prompts, one per task still missing output (the agent fetches its full prompt)
 //   fleet.ts <root> prompt <stage> <taskId>        the standard prompt for one subagent task
 //   fleet.ts <root> status <stage>                 which tasks have all their outputs
 //   fleet.ts <root> merge <stage> [--apply]        per workspace: validate, merge, optionally apply
@@ -24,24 +29,65 @@ import { addTokens, loadState } from './status';
 //   fleet.ts <root> cost                           write each workspace's cost.json and the fleet's
 //   fleet.ts <root> briefs                         give every matched workspace a version/docs brief
 //
-// stages: judgment, discovery-judgment, reconciliation, refute, holistic
+// stages, in pipeline order: file-review, discovery, judgment, discovery-judgment,
+// reconciliation, holistic, refute
 
-export type FleetStage = 'judgment' | 'discovery-judgment' | 'reconciliation' | 'refute' | 'holistic';
+export type FleetStage = 'file-review' | 'discovery' | 'judgment' | 'discovery-judgment' | 'reconciliation' | 'holistic' | 'refute';
+
+export const STAGE_ORDER: FleetStage[] = ['file-review', 'discovery', 'judgment', 'discovery-judgment', 'reconciliation', 'holistic', 'refute'];
+
+// How a stage's work is split and where its output lands:
+//   array    one input array, verdicts written back as an array, merged into outputFile
+//   groups   input {targetGroups}, findings merged into outputFile as {findings}
+//   single   one input file, one output file (no splitting)
+//   batches  file-review input {batches}; each batch writes files/<batchId>.findings.json itself
+//   units    manifest {workUnits}; each unit writes units/<unitId>.findings.json itself
+type Kind = 'array' | 'groups' | 'single' | 'batches' | 'units';
 
 interface StageDef {
   label: string;
-  prepare: string; // script that writes inputFile for one workspace
+  prepare?: string; // script that writes inputFile for one workspace (absent when Phase A already did)
   inputFile: string;
-  outputFile: string; // the canonical per-workspace file the merged output becomes
+  outputFile?: string; // the canonical per-workspace file the merged output becomes (array/groups/single)
   apply?: string; // script that consumes outputFile
+  postMerge?: string[][]; // [script, ...extra args] run per workspace after a clean merge (batches/units)
   doc: string; // playbook the subagent follows
-  kind: 'array' | 'groups' | 'single';
+  refDocs?: string[]; // further playbooks it needs (e.g. the stack's "Look for" list)
+  kind: Kind;
   tier: 'all' | 'full'; // which workspaces run it (see depth.ts)
-  genericOk: boolean; // adapter-less workspaces take part (their per-file findings)
+  genericOk: boolean; // adapter-less workspaces take part
   stageId: string; // depth.ts stage this corresponds to
+  requires: FleetStage[]; // stages that must be merged before this one can be planned
+  defaultMaxTask?: number;
 }
 
 export const STAGES: Record<FleetStage, StageDef> = {
+  'file-review': {
+    label: 'per-file-review',
+    prepare: 'prepare-file-review.ts',
+    inputFile: 'file-review-input.json',
+    postMerge: [['validate-ai-output.ts', 'files', '--fix']],
+    doc: 'FILE_REVIEW.md',
+    refDocs: ['DISCOVERY.md'],
+    kind: 'batches',
+    tier: 'all',
+    genericOk: true,
+    stageId: 'file-review',
+    requires: [],
+    defaultMaxTask: 16, // files per dispatch: two batches of eight
+  },
+  discovery: {
+    label: 'per-unit-discovery',
+    inputFile: 'manifest.json',
+    postMerge: [['validate-ai-output.ts', 'units', '--fix'], ['merge-discovery.ts']],
+    doc: 'DISCOVERY.md',
+    kind: 'units',
+    tier: 'all',
+    genericOk: false,
+    stageId: 'discovery',
+    requires: ['file-review'],
+    defaultMaxTask: 45,
+  },
   judgment: {
     label: 'static-judgment',
     prepare: 'prepare-judgment.ts',
@@ -53,6 +99,7 @@ export const STAGES: Record<FleetStage, StageDef> = {
     tier: 'all',
     genericOk: false,
     stageId: 'judgment',
+    requires: [],
   },
   'discovery-judgment': {
     label: 'discovery-judgment',
@@ -65,6 +112,7 @@ export const STAGES: Record<FleetStage, StageDef> = {
     tier: 'all',
     genericOk: true,
     stageId: 'discovery-judgment',
+    requires: ['file-review', 'discovery'],
   },
   reconciliation: {
     label: 'reconciliation',
@@ -77,6 +125,19 @@ export const STAGES: Record<FleetStage, StageDef> = {
     tier: 'full',
     genericOk: false,
     stageId: 'reconciliation',
+    requires: ['discovery'],
+  },
+  holistic: {
+    label: 'holistic-synthesis',
+    prepare: 'prepare-holistic.ts',
+    inputFile: 'holistic-input.json',
+    outputFile: 'holistic.json',
+    doc: 'HOLISTIC.md',
+    kind: 'single',
+    tier: 'full',
+    genericOk: false,
+    stageId: 'holistic',
+    requires: ['discovery', 'judgment'],
   },
   refute: {
     label: 'refutation',
@@ -89,23 +150,17 @@ export const STAGES: Record<FleetStage, StageDef> = {
     tier: 'full',
     genericOk: false,
     stageId: 'refutation',
-  },
-  holistic: {
-    label: 'holistic-synthesis',
-    prepare: 'prepare-holistic.ts',
-    inputFile: 'holistic-input.json',
-    outputFile: 'holistic.json',
-    doc: 'HOLISTIC.md',
-    kind: 'single',
-    tier: 'full',
-    genericOk: false,
-    stageId: 'holistic',
+    requires: ['judgment', 'discovery-judgment', 'reconciliation'],
   },
 };
 
 export const DEFAULT_MAX_CHUNK = 40; // items per verdict/finding file a subagent writes
 export const DEFAULT_MAX_TASK = 45; // items per subagent dispatch (several small chunks can share one)
+// A unit costs ~70-95k tokens almost regardless of size (the rest is reading the playbook and briefs), so
+// even a tiny unit weighs enough that at most two share one dispatch.
+const UNIT_WEIGHT_FLOOR = 20;
 const SINGLE_WEIGHT = 15; // a holistic pass is one input file; pack ~3 per dispatch
+const hasApplyStep = (d: StageDef) => !!(d.apply || d.postMerge?.length);
 
 export interface FleetWorkspace {
   id: string;
@@ -162,8 +217,8 @@ export function chunkSizes(n: number, max: number): number[] {
 
 export interface Part {
   workspace: string;
-  chunkId: string;
-  count: number;
+  chunkId: string; // chunk file id, or the batch / unit id for batches and units
+  count: number; // weight used for packing and token attribution
   inputPath: string;
   outputPath: string;
 }
@@ -196,12 +251,14 @@ export interface TaskFile {
   maxTask: number;
   tasks: Task[];
   empty: string[]; // workspaces whose prepared input held nothing to review
+  alreadyDone: number; // batches/units that already had a readable output and were left out of the plan
   skipped: { workspace: string; reason: string }[];
   errors: { workspace: string; error: string }[];
 }
 
 const fleetDir = (root: string) => join(root, '.claude', 'cqa', 'fleet');
 export const tasksPath = (root: string, stage: FleetStage) => join(fleetDir(root), `${stage}.tasks.json`);
+const markerPath = (root: string, stage: FleetStage) => join(fleetDir(root), `${stage}.merged.json`);
 const stageDirOf = (w: FleetWorkspace, stage: FleetStage) => join(w.cqa, 'fleet', stage);
 
 const readJSON = (p: string): any => JSON.parse(readFileSync(p, 'utf8'));
@@ -210,40 +267,117 @@ function pluginDir(): string {
   return __dirname;
 }
 
-export function runScript(script: string, workspaceDir: string): string {
-  return execSync(`npx tsx "${join(pluginDir(), script)}" "${workspaceDir}"`, { cwd: resolve(pluginDir(), '..', '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+export function runScript(script: string, workspaceDir: string, ...extra: string[]): string {
+  const args = [`"${workspaceDir}"`, ...extra.map((a) => `"${a}"`)].join(' ');
+  return execSync(`npx tsx "${join(pluginDir(), script)}" ${args}`, { cwd: resolve(pluginDir(), '..', '..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+type Runner = (script: string, dir: string, ...extra: string[]) => string;
+
+// ---- merged markers and the prerequisite check ----
+
+interface Marker {
+  stage: FleetStage;
+  at: string;
+  applied: boolean;
+  workspaces: string[];
+}
+
+function readMarker(root: string, stage: FleetStage): Marker | undefined {
+  try {
+    return existsSync(markerPath(root, stage)) ? readJSON(markerPath(root, stage)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeMarker(root: string, stage: FleetStage, add: string[], applied: boolean): void {
+  const prev = readMarker(root, stage);
+  const workspaces = [...new Set([...(prev?.workspaces ?? []), ...add])];
+  mkdirSync(fleetDir(root), { recursive: true });
+  writeFileSync(markerPath(root, stage), JSON.stringify({ stage, at: new Date().toISOString(), applied: applied || (prev?.applied ?? false), workspaces } satisfies Marker, null, 2));
+}
+
+// Re-planning a stage for a workspace invalidates that workspace's earlier merge.
+function clearMarker(root: string, stage: FleetStage, workspaces: string[]): void {
+  const prev = readMarker(root, stage);
+  if (!prev) return;
+  const drop = new Set(workspaces);
+  writeFileSync(markerPath(root, stage), JSON.stringify({ ...prev, workspaces: prev.workspaces.filter((w) => !drop.has(w)) }, null, 2));
+}
+
+export function isMerged(root: string, stage: FleetStage, workspaceId: string): boolean {
+  const m = readMarker(root, stage);
+  if (!m || !m.workspaces.includes(workspaceId)) return false;
+  return m.applied || !hasApplyStep(STAGES[stage]);
+}
+
+export interface Unmet {
+  workspace: string;
+  needs: FleetStage;
+}
+
+// A workspace needs a prerequisite stage only if that stage applies to it (a
+// light workspace is not waiting on reconciliation it will never run).
+export function unmetRequirements(root: string, stage: FleetStage, selected: FleetWorkspace[], all: FleetWorkspace[]): Unmet[] {
+  const out: Unmet[] = [];
+  for (const req of STAGES[stage].requires) {
+    const applicable = new Set(selectWorkspaces(req, all).selected.map((w) => w.id));
+    for (const w of selected) if (applicable.has(w.id) && !isMerged(root, req, w.id)) out.push({ workspace: w.id, needs: req });
+  }
+  return out;
 }
 
 export interface PlanOptions {
   maxChunk?: number;
   maxTask?: number;
   reset?: boolean;
+  ignoreOrder?: boolean;
   only?: string[]; // restrict the plan to these workspace ids (e.g. just the adapter-less ones)
   prepare?: (script: string, workspaceDir: string) => void; // injectable for tests
+}
+
+function readableOutput(p: string): boolean {
+  if (!existsSync(p)) return false;
+  return parseAiJson(readFileSync(p, 'utf8')).value !== undefined;
 }
 
 export function planStage(root: string, stage: FleetStage, opts: PlanOptions = {}): TaskFile {
   const def = STAGES[stage];
   const maxChunk = opts.maxChunk ?? DEFAULT_MAX_CHUNK;
-  const maxTask = opts.maxTask ?? DEFAULT_MAX_TASK;
+  const maxTask = opts.maxTask ?? def.defaultMaxTask ?? DEFAULT_MAX_TASK;
   const prepare = opts.prepare ?? ((s: string, d: string) => void runScript(s, d));
-  const picked = selectWorkspaces(stage, listWorkspaces(root));
+  const all = listWorkspaces(root);
+  const picked = selectWorkspaces(stage, all);
   const only = opts.only?.length ? new Set(opts.only) : undefined;
   if (only) {
-    const known = new Set(listWorkspaces(root).map((w) => w.id));
+    const known = new Set(all.map((w) => w.id));
     const unknown = [...only].filter((id) => !known.has(id));
     if (unknown.length) throw new Error(`--only names no such workspace: ${unknown.join(', ')}`);
   }
   const selected = only ? picked.selected.filter((w) => only.has(w.id)) : picked.selected;
   const skipped = only ? picked.skipped.filter((x) => only.has(x.workspace)) : picked.skipped;
 
+  if (!opts.ignoreOrder) {
+    const unmet = unmetRequirements(root, stage, selected, all);
+    if (unmet.length) {
+      const byStage = new Map<FleetStage, string[]>();
+      for (const u of unmet) byStage.set(u.needs, [...(byStage.get(u.needs) ?? []), u.workspace]);
+      const lines = [...byStage].map(([s, ws]) => `  ${s}: not merged for ${ws.length} workspace(s) (${ws.slice(0, 3).join(', ')}${ws.length > 3 ? ', ...' : ''})`);
+      throw new Error(`cannot plan "${stage}" yet — earlier stage(s) have not been merged:\n${lines.join('\n')}\n  Dispatch, then \`fleet.ts <root> merge <stage> --apply\` each of them (or pass --ignore-order).`);
+    }
+  }
+
   const parts: Part[] = [];
   const empty: string[] = [];
   const errors: { workspace: string; error: string }[] = [];
+  let alreadyDone = 0;
+  clearMarker(root, stage, selected.map((w) => w.id));
 
   for (const w of selected) {
     const dir = stageDirOf(w, stage);
-    if (existsSync(dir) && !opts.reset) {
+    const ownsStageDir = def.kind === 'array' || def.kind === 'groups' || def.kind === 'single';
+    if (ownsStageDir && existsSync(dir) && !opts.reset) {
       const hasOut = readdirSync(dir).some((f) => f.endsWith('.output.json'));
       if (hasOut) {
         errors.push({ workspace: w.id, error: `agent outputs already exist in ${dir}; pass --reset to discard them and re-plan` });
@@ -251,14 +385,36 @@ export function planStage(root: string, stage: FleetStage, opts: PlanOptions = {
       }
     }
     try {
-      if (!w.adapterId && !existsSync(join(w.cqa, 'discovery-findings.json'))) prepare('merge-discovery.ts', w.dir);
-      prepare(def.prepare, w.dir);
+      if (!w.adapterId && stage === 'discovery-judgment' && !existsSync(join(w.cqa, 'discovery-findings.json'))) prepare('merge-discovery.ts', w.dir);
+      if (def.prepare) prepare(def.prepare, w.dir);
       const input = readJSON(join(w.cqa, def.inputFile));
+      const inputPath = join(w.cqa, def.inputFile);
+
+      if (def.kind === 'batches' || def.kind === 'units') {
+        // Outputs land at their canonical paths, so a re-plan after an interruption
+        // simply leaves out whatever already has a readable output.
+        const items: { id: string; weight: number; outputPath: string }[] =
+          def.kind === 'batches'
+            ? (input.batches ?? []).map((b: any) => ({ id: b.batchId, weight: Math.max(1, (b.files ?? []).length), outputPath: join(w.cqa, 'files', `${b.batchId}.findings.json`) }))
+            : (input.workUnits ?? []).map((u: any) => ({ id: u.id, weight: Math.min(45, Math.max(UNIT_WEIGHT_FLOOR, (u.files ?? []).length)), outputPath: join(w.cqa, 'units', `${u.id}.findings.json`) }));
+        if (!items.length) {
+          empty.push(w.id);
+          continue;
+        }
+        for (const it of items) {
+          if (!opts.reset && readableOutput(it.outputPath)) {
+            alreadyDone++;
+            continue;
+          }
+          parts.push({ workspace: w.id, chunkId: it.id, count: it.weight, inputPath, outputPath: it.outputPath });
+        }
+        continue;
+      }
+
       if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
-
       if (def.kind === 'single') {
-        parts.push({ workspace: w.id, chunkId: 'c01', count: SINGLE_WEIGHT, inputPath: join(w.cqa, def.inputFile), outputPath: join(w.cqa, def.outputFile) });
+        parts.push({ workspace: w.id, chunkId: 'c01', count: SINGLE_WEIGHT, inputPath, outputPath: join(w.cqa, def.outputFile!) });
         continue;
       }
       const items: any[] = def.kind === 'groups' ? input.targetGroups ?? [] : Array.isArray(input) ? input : [];
@@ -271,9 +427,9 @@ export function planStage(root: string, stage: FleetStage, opts: PlanOptions = {
         const chunkId = `c${String(i + 1).padStart(2, '0')}`;
         const slice = items.slice(at, at + size);
         at += size;
-        const inputPath = join(dir, `${chunkId}.input.json`);
-        writeFileSync(inputPath, JSON.stringify(def.kind === 'groups' ? { ...input, targetGroups: slice } : slice));
-        parts.push({ workspace: w.id, chunkId, count: size, inputPath, outputPath: join(dir, `${chunkId}.output.json`) });
+        const chunkInput = join(dir, `${chunkId}.input.json`);
+        writeFileSync(chunkInput, JSON.stringify(def.kind === 'groups' ? { ...input, targetGroups: slice } : slice));
+        parts.push({ workspace: w.id, chunkId, count: size, inputPath: chunkInput, outputPath: join(dir, `${chunkId}.output.json`) });
       });
     } catch (e: any) {
       errors.push({ workspace: w.id, error: String(e?.stderr ?? e?.message ?? e).split('\n').slice(0, 3).join(' ').slice(0, 300) });
@@ -287,6 +443,7 @@ export function planStage(root: string, stage: FleetStage, opts: PlanOptions = {
     maxTask,
     tasks: packParts(parts, maxTask, stage),
     empty,
+    alreadyDone,
     skipped,
     errors,
   };
@@ -306,27 +463,47 @@ const COMMON_RULES = [
   'After writing each output file, parse it with node to confirm it is valid JSON.',
 ];
 
+const SPECIFIC_RATIONALE = [
+  'For EVERY candidate open the cited file at the cited line and check the claim against the actual code.',
+  'Write a SPECIFIC one-sentence rationale citing what you saw. A generic rationale reused across candidates is rejected.',
+];
+
 export function buildPrompt(root: string, stage: FleetStage, task: Task): string {
   const def = STAGES[stage];
   const doc = join(pluginDir(), def.doc);
+  const refs = (def.refDocs ?? []).map((d) => join(pluginDir(), d));
+  const all = listWorkspaces(root);
   const slices = task.parts
     .map((p, i) => {
-      const w = listWorkspaces(root).find((x) => x.id === p.workspace);
+      const w = all.find((x) => x.id === p.workspace);
       const wd = w ? w.dir : p.workspace;
+      const cqa = w ? w.cqa : join(wd, '.claude', 'cqa');
+      if (def.kind === 'batches') {
+        return `${i + 1}) workspace ${wd} — batch ${p.chunkId} (${p.count} files)\n   batch list: ${p.inputPath} (the entry whose batchId is ${p.chunkId}; its file paths are relative to the workspace)\n   stack: ${join(cqa, 'manifest.json')}; briefs: ${join(cqa, 'version-brief.json')}, ${join(cqa, 'project-docs-brief.json')}\n   write: ${p.outputPath}`;
+      }
+      if (def.kind === 'units') {
+        return `${i + 1}) workspace ${wd} — work unit ${p.chunkId}\n   unit list: ${p.inputPath} (the workUnits entry whose id is ${p.chunkId}; use its files and crossClusterEdges; paths are relative to the workspace)\n   briefs: ${join(cqa, 'version-brief.json')}, ${join(cqa, 'project-docs-brief.json')}; per-file findings already written: ${join(cqa, 'files')}\n   write: ${p.outputPath}`;
+      }
       return `${i + 1}) workspace ${wd} (${p.count} ${def.kind === 'groups' ? 'target groups' : 'items'}; file paths inside the input are relative to it)\n   read:  ${p.inputPath}\n   write: ${p.outputPath}`;
     })
     .join('\n');
 
   const stageRules: Record<FleetStage, string[]> = {
+    'file-review': [
+      'Review each file on its own, as the playbook\'s "Per-batch task" says. Use the "Look for" list for the manifest\'s stack from the reference playbook; briefs may be empty.',
+      'Each output is {"batchId", "reviewed": [EVERY file in the batch, clean ones included], "findings": [...]}. A file missing from "reviewed" counts as silently skipped and fails the merge.',
+    ],
+    discovery: [
+      'Review ONLY the named work unit, as the playbook\'s "Per-unit task" says, using the "Look for" list for the manifest\'s stack. Per-file findings already exist: do not repeat them; report what only the unit as a whole shows.',
+      'Each output is {"unitId", "summary", "findings": [...]} in the playbook\'s format. "unitId" must equal the unit id and "summary" must be a non-empty one-liner.',
+    ],
     judgment: [
-      'For EVERY candidate open the cited file at the cited line and check the claim against the actual code.',
-      'Write a SPECIFIC one-sentence rationale citing what you saw. A generic rationale reused across candidates is rejected.',
+      ...SPECIFIC_RATIONALE,
       'Dismiss what the code does not support; lower severity where impact is overstated; use NEEDS_CONTEXT only when it truly depends on code you cannot see.',
       'Each output file is a JSON array with exactly one verdict per input id, in the playbook\'s format.',
     ],
     'discovery-judgment': [
-      'For EVERY candidate open the cited file at the cited line and check the claim against the actual code.',
-      'Write a SPECIFIC one-sentence rationale citing what you saw. A generic rationale reused across candidates is rejected.',
+      ...SPECIFIC_RATIONALE,
       'Dismiss what the code does not support; lower severity where impact is overstated (never raise it); use NEEDS_CONTEXT only when it truly depends on code you cannot see.',
       'Each output file is a JSON array with exactly one verdict per input id, in the playbook\'s format.',
     ],
@@ -342,7 +519,7 @@ export function buildPrompt(root: string, stage: FleetStage, task: Task): string
   };
 
   return [
-    `You are a CQA ${def.label} subagent. Read ${doc} fully and follow it exactly.`,
+    `You are a CQA ${def.label} subagent. Read ${doc} fully and follow it exactly.${refs.length ? ` Also read ${refs.join(', ')} for the stack's "Look for" list.` : ''}`,
     '',
     'Slices:',
     slices,
@@ -351,6 +528,21 @@ export function buildPrompt(root: string, stage: FleetStage, task: Task): string
     ...[...COMMON_RULES, ...stageRules[stage]].map((r) => `- ${r}`),
     '',
     'Reply with one line: per slice, the totals the playbook asks for.',
+  ].join('\n');
+}
+
+// The full prompt for a task is long (absolute paths for every slice), and the
+// orchestrator would have to paste it into each dispatch: twice the tokens in
+// its own context and a chance to mistranscribe a path. This short prompt tells
+// the subagent to fetch the real one, so the orchestrator only ever handles a
+// taskId.
+export function bootstrapPrompt(root: string, stage: FleetStage, taskId: string): string {
+  const fleet = join(pluginDir(), 'fleet.ts');
+  return [
+    `You are a CQA subagent for task ${taskId} of the "${stage}" stage.`,
+    `First run this command and read its whole output:`,
+    `  cd "${resolve(pluginDir(), '..', '..')}" && npx tsx "${fleet}" "${resolve(root)}" prompt ${stage} ${taskId}`,
+    'It prints your complete instructions (the playbook to follow, your slices, and the rules). Follow them exactly, write the output files it names, and finish with the one-line reply it asks for.',
   ].join('\n');
 }
 
@@ -370,9 +562,23 @@ export function statusStage(root: string, stage: FleetStage): { tasks: TaskStatu
   return { tasks, done: tasks.filter((t) => t.state === 'done').length, total: tasks.length };
 }
 
-function readableOutput(p: string): boolean {
-  if (!existsSync(p)) return false;
-  return parseAiJson(readFileSync(p, 'utf8')).value !== undefined;
+export interface OverviewRow {
+  stage: FleetStage;
+  applies: number; // workspaces that take part
+  planned: boolean;
+  tasksDone: number;
+  tasksTotal: number;
+  merged: number; // workspaces merged (and applied where the stage has an apply step)
+}
+
+export function overviewStages(root: string): OverviewRow[] {
+  const all = listWorkspaces(root);
+  return STAGE_ORDER.map((stage) => {
+    const applies = selectWorkspaces(stage, all).selected;
+    const planned = existsSync(tasksPath(root, stage));
+    const s = planned ? statusStage(root, stage) : { done: 0, total: 0 };
+    return { stage, applies: applies.length, planned, tasksDone: s.done, tasksTotal: s.total, merged: applies.filter((w) => isMerged(root, stage, w.id)).length };
+  });
 }
 
 export interface IdCheck {
@@ -400,10 +606,34 @@ export interface MergeReport {
   lines: string[];
 }
 
-export function mergeStage(root: string, stage: FleetStage, opts: { apply?: boolean; run?: (script: string, dir: string) => string } = {}): MergeReport[] {
+// batches/units: nothing to combine (each output is already at its canonical
+// path), so "merge" is the integrity check plus the post-merge scripts.
+function checkBatchOrUnit(def: StageDef, p: Part, lines: string[]): string[] {
+  const problems: string[] = [];
+  const parsed = parseAiJson(readFileSync(p.outputPath, 'utf8'));
+  if (parsed.repairedText) {
+    writeFileSync(p.outputPath, parsed.repairedText);
+    lines.push(`${p.chunkId}: repaired ${parsed.repairs} invalid backslash escape(s)`);
+  }
+  const out = parsed.value;
+  if (def.kind === 'batches') {
+    const batch = (readJSON(p.inputPath).batches ?? []).find((b: any) => b.batchId === p.chunkId);
+    const reviewed = new Set<string>((out?.reviewed ?? []).map(String));
+    const skipped = (batch?.files ?? []).filter((f: string) => !reviewed.has(f));
+    if (skipped.length) problems.push(`${p.chunkId}: ${skipped.length} file(s) missing from "reviewed" (silently skipped): ${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? ', ...' : ''}`);
+    if (!Array.isArray(out?.findings)) problems.push(`${p.chunkId}: no "findings" array`);
+  } else {
+    if (out?.unitId !== p.chunkId) problems.push(`${p.chunkId}: unitId is "${out?.unitId}", expected "${p.chunkId}"`);
+    if (typeof out?.summary !== 'string' || !out.summary.trim()) problems.push(`${p.chunkId}: missing unit summary`);
+    if (!Array.isArray(out?.findings)) problems.push(`${p.chunkId}: no "findings" array`);
+  }
+  return problems;
+}
+
+export function mergeStage(root: string, stage: FleetStage, opts: { apply?: boolean; run?: Runner } = {}): MergeReport[] {
   const def = STAGES[stage];
   const tf = loadTasks(root, stage);
-  const run = opts.run ?? runScript;
+  const run: Runner = opts.run ?? runScript;
   const all = listWorkspaces(root);
   const byWs = new Map<string, Part[]>();
   for (const t of tf.tasks) for (const p of t.parts) byWs.set(p.workspace, [...(byWs.get(p.workspace) ?? []), p]);
@@ -413,11 +643,14 @@ export function mergeStage(root: string, stage: FleetStage, opts: { apply?: bool
 
   for (const id of tf.empty) {
     const w = all.find((x) => x.id === id)!;
-    // Nothing to review: the apply script still needs an (empty) canonical file.
-    writeFileSync(join(w.cqa, def.outputFile), JSON.stringify(def.kind === 'groups' ? { findings: [] } : []));
-    const lines = ['nothing to review: wrote an empty ' + def.outputFile];
+    const lines: string[] = [];
     let ok = true;
-    if (opts.apply && def.apply) ok = applyOne(def, w, run, lines);
+    if (def.kind === 'array' || def.kind === 'groups') {
+      // Nothing to review: the apply script still needs an (empty) canonical file.
+      writeFileSync(join(w.cqa, def.outputFile!), JSON.stringify(def.kind === 'groups' ? { findings: [] } : []));
+      lines.push('nothing to review: wrote an empty ' + def.outputFile);
+    } else lines.push('nothing to review');
+    if (opts.apply) ok = applyAll(def, w, run, lines);
     finish(w, ok, lines);
   }
 
@@ -426,11 +659,22 @@ export function mergeStage(root: string, stage: FleetStage, opts: { apply?: bool
     const lines: string[] = [];
     const missing = parts.filter((p) => !readableOutput(p.outputPath)).map((p) => p.chunkId);
     if (missing.length) {
-      finish(w, false, [`missing or unreadable output for chunk(s) ${missing.join(', ')} — dispatch them (see: fleet.ts status ${stage}); nothing merged`]);
+      finish(w, false, [`missing or unreadable output for ${missing.length > 6 ? missing.slice(0, 6).join(', ') + ', ...' : missing.join(', ')} — dispatch them (see: fleet.ts status ${stage}); nothing merged`]);
       continue;
     }
     if (def.kind === 'single') {
       finish(w, true, [`${def.outputFile} written by the subagent and parses`]);
+      continue;
+    }
+    if (def.kind === 'batches' || def.kind === 'units') {
+      const problems = parts.flatMap((p) => checkBatchOrUnit(def, p, lines));
+      if (problems.length) {
+        finish(w, false, [...lines, ...problems, 'nothing applied']);
+        continue;
+      }
+      lines.push(`${parts.length} ${def.kind === 'batches' ? 'batch(es)' : 'unit(s)'} checked`);
+      const ok = opts.apply ? applyAll(def, w, run, lines) : true;
+      finish(w, ok, lines);
       continue;
     }
     const merged: any[] = [];
@@ -462,23 +706,30 @@ export function mergeStage(root: string, stage: FleetStage, opts: { apply?: bool
       finish(w, false, [...lines, 'nothing written']);
       continue;
     }
-    writeFileSync(join(w.cqa, def.outputFile), JSON.stringify(def.kind === 'groups' ? { findings: merged } : merged));
+    writeFileSync(join(w.cqa, def.outputFile!), JSON.stringify(def.kind === 'groups' ? { findings: merged } : merged));
     lines.push(`merged ${merged.length} ${def.kind === 'groups' ? 'finding(s)' : 'verdict(s)'} from ${parts.length} chunk(s) into ${def.outputFile}`);
-    if (opts.apply && def.apply) ok = applyOne(def, w, run, lines);
+    if (opts.apply) ok = applyAll(def, w, run, lines);
     finish(w, ok, lines);
   }
+
+  const okIds = reports.filter((r) => r.ok).map((r) => r.workspace);
+  if (okIds.length) writeMarker(root, stage, okIds, !!opts.apply);
   return reports;
 }
 
-function applyOne(def: StageDef, w: FleetWorkspace, run: (script: string, dir: string) => string, lines: string[]): boolean {
-  try {
-    const out = run(def.apply!, w.dir).trim().split('\n');
-    lines.push(`applied: ${out[out.length - 1]}`);
-    return true;
-  } catch (e: any) {
-    lines.push(`${def.apply} refused: ${String(e?.stderr ?? e?.message ?? e).trim().split('\n').slice(0, 3).join(' | ')}`);
-    return false;
+// Run a stage's apply script and/or post-merge steps for one workspace.
+function applyAll(def: StageDef, w: FleetWorkspace, run: Runner, lines: string[]): boolean {
+  const steps: string[][] = [...(def.apply ? [[def.apply]] : []), ...(def.postMerge ?? [])];
+  for (const [script, ...extra] of steps) {
+    try {
+      const out = run(script, w.dir, ...extra).trim().split('\n');
+      lines.push(`${script}${extra.length ? ' ' + extra.join(' ') : ''}: ${out[out.length - 1]}`);
+    } catch (e: any) {
+      lines.push(`${script} refused: ${String(e?.stderr ?? e?.stdout ?? e?.message ?? e).trim().split('\n').slice(0, 3).join(' | ')}`);
+      return false;
+    }
   }
+  return true;
 }
 
 // ---- depth, cost, briefs ----
@@ -584,7 +835,7 @@ function opt(args: string[], name: string): number | undefined {
 }
 function needStage(s: string | undefined): FleetStage {
   if (!s || !(s in STAGES)) {
-    console.error(`[cqa] stage must be one of: ${Object.keys(STAGES).join(', ')}`);
+    console.error(`[cqa] stage must be one of: ${STAGE_ORDER.join(', ')}`);
     process.exit(1);
   }
   return s as FleetStage;
@@ -595,6 +846,13 @@ function main() {
   if (cmd === 'depth') {
     for (const { workspace, plan } of writeAllDepth(root)) console.log(`${plan.tier.padEnd(5)} ${workspace} — ${depthSummary(plan)}`);
     console.log(`\nstages: ${DEPTH_STAGES.join(', ')}`);
+  } else if (cmd === 'estimate') {
+    const m = JSON.parse(readFileSync(join(root, '.claude', 'cqa', 'system-manifest.json'), 'utf8'));
+    console.log(renderEstimate(estimateFleet(m.workspaces)));
+  } else if (cmd === 'overview') {
+    console.log('| stage | workspaces | planned | tasks done | merged |');
+    console.log('|---|---|---|---|---|');
+    for (const r of overviewStages(root)) console.log(`| ${r.stage} | ${r.applies} | ${r.planned ? 'yes' : 'no'} | ${r.planned ? `${r.tasksDone}/${r.tasksTotal}` : '—'} | ${r.merged}/${r.applies} |`);
   } else if (cmd === 'plan') {
     const stage = needStage(rest[0]);
     const onlyAt = rest.indexOf('--only');
@@ -602,9 +860,12 @@ function main() {
       maxChunk: opt(rest, '--max-chunk'),
       maxTask: opt(rest, '--max-task'),
       reset: flag(rest, '--reset'),
+      ignoreOrder: flag(rest, '--ignore-order'),
       only: onlyAt >= 0 ? String(rest[onlyAt + 1] ?? '').split(',').filter(Boolean) : undefined,
     });
-    console.log(`[cqa] ${stage}: ${tf.tasks.length} task(s), ${tf.tasks.reduce((n, t) => n + t.items, 0)} items; ${tf.empty.length} workspace(s) with nothing to review; ${tf.skipped.length} skipped`);
+    console.log(
+      `[cqa] ${stage}: ${tf.tasks.length} task(s), ${tf.tasks.reduce((n, t) => n + t.items, 0)} items; ${tf.alreadyDone} already done; ${tf.empty.length} workspace(s) with nothing to review; ${tf.skipped.length} skipped`
+    );
     for (const t of tf.tasks) console.log(`  ${t.taskId} (${t.items}): ${t.parts.map((p) => `${p.workspace}#${p.chunkId}(${p.count})`).join(', ')}`);
     for (const s of tf.skipped) console.log(`  skipped ${s.workspace}: ${s.reason}`);
     for (const e of tf.errors) console.log(`  ERROR ${e.workspace}: ${e.error}`);
@@ -617,6 +878,13 @@ function main() {
       process.exit(1);
     }
     console.log(buildPrompt(root, stage, task));
+  } else if (cmd === 'dispatch') {
+    // Short prompts for every task that still has missing output: paste one per subagent.
+    const stage = needStage(rest[0]);
+    const st = statusStage(root, stage);
+    const pending = st.tasks.filter((t) => t.state !== 'done');
+    if (!pending.length) console.log(`[cqa] ${stage}: nothing to dispatch, every task has its outputs`);
+    for (const t of pending) console.log(`=== ${t.taskId}${t.state === 'partial' ? ' (partly done: ' + t.missing.join(', ') + ' missing)' : ''}\n${bootstrapPrompt(root, stage, t.taskId)}\n`);
   } else if (cmd === 'status') {
     const stage = needStage(rest[0]);
     const s = statusStage(root, stage);
@@ -640,7 +908,7 @@ function main() {
     const b = shareBriefs(root);
     console.log(`[cqa] briefs: ${b.copied} copied from the fleet brief, ${b.empty} written empty (no fleet brief to copy)`);
   } else {
-    console.error('usage: fleet.ts <root> depth | plan <stage> | prompt <stage> <taskId> | status <stage> | merge <stage> [--apply] | tokens <stage> <taskId> <n> | cost | briefs');
+    console.error('usage: fleet.ts <root> depth | estimate | overview | plan <stage> | dispatch <stage> | prompt <stage> <taskId> | status <stage> | merge <stage> [--apply] | tokens <stage> <taskId> <n> | cost | briefs');
     process.exit(1);
   }
 }

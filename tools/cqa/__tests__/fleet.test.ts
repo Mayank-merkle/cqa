@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import {
   buildPrompt,
   checkIds,
+  isMerged,
+  overviewStages,
+  unmetRequirements,
   chunkSizes,
   listWorkspaces,
   mergeStage,
@@ -27,7 +30,7 @@ const j = (p: string, v: unknown) => {
 const read = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
 // Fleet of: a (3 units, full), b (1 unit, light), g (no adapter).
-function makeFleet(items: { a: number; b: number; g: number } = { a: 3, b: 2, g: 2 }) {
+function makeFleet(items: { a: number; b: number; g: number } = { a: 3, b: 2, g: 2 }, merged = true) {
   const root = mkdtempSync(join(tmpdir(), 'cqa-fleet-'));
   j(join(root, '.claude', 'cqa', 'system-manifest.json'), {
     workspaces: [
@@ -42,6 +45,12 @@ function makeFleet(items: { a: number; b: number; g: number } = { a: 3, b: 2, g:
   j(join(root, 'tools/g', '.claude/cqa/discovery-judgment-input.json'), mk(items.g, 'g'));
   j(join(root, 'tools/g', '.claude/cqa/discovery-findings.json'), []);
   j(join(root, 'svc/a', '.claude/cqa/reconciliation-input.json'), { targetGroups: [{ target: 't1' }, { target: 't2' }] });
+  if (merged) {
+    // Pretend every earlier stage has been merged, so a test of one stage is not also a test of the ordering rule.
+    for (const stage of ['file-review', 'discovery', 'judgment', 'discovery-judgment', 'reconciliation', 'holistic', 'refute']) {
+      j(join(root, '.claude/cqa/fleet', `${stage}.merged.json`), { stage, at: '', applied: true, workspaces: ['svc/a', 'svc/b', 'tools/g'] });
+    }
+  }
   return root;
 }
 const noPrepare = () => undefined;
@@ -319,5 +328,214 @@ describe('paths handed to subagents', () => {
       expect(require('node:path').isAbsolute(p.outputPath)).toBe(true);
     }
     expect(buildPrompt(rel, 'discovery-judgment', tf.tasks[0])).not.toMatch(/workspace \.\./);
+  });
+});
+
+// ---- stage order, batches and units ----
+
+const approve = (root: string, stage: string, workspaces = ['svc/a', 'svc/b', 'tools/g']) =>
+  j(join(root, '.claude/cqa/fleet', `${stage}.merged.json`), { stage, at: '', applied: true, workspaces });
+
+describe('stage order is enforced at plan time', () => {
+  it('refuses to plan a stage whose prerequisites have not been merged, and says which', () => {
+    const root = makeFleet(undefined, false);
+    expect(() => planStage(root, 'discovery-judgment', { prepare: noPrepare })).toThrow(/cannot plan "discovery-judgment".*file-review.*discovery/s);
+    expect(() => planStage(root, 'refute', { prepare: noPrepare })).toThrow(/judgment.*discovery-judgment.*reconciliation/s);
+  });
+
+  it('can be bypassed on purpose', () => {
+    const root = makeFleet(undefined, false);
+    expect(planStage(root, 'discovery-judgment', { prepare: noPrepare, ignoreOrder: true }).tasks.length).toBeGreaterThan(0);
+  });
+
+  it('does not make a light workspace wait for a stage it never runs', () => {
+    const root = makeFleet(undefined, false);
+    // svc/b is light (1 unit): it skips reconciliation, so refutation must not wait on it.
+    approve(root, 'judgment');
+    approve(root, 'discovery-judgment');
+    approve(root, 'reconciliation', ['svc/a']);
+    const all = listWorkspaces(root);
+    const refute = selectWorkspaces('refute', all).selected;
+    expect(refute.map((w) => w.id)).toEqual(['svc/a']);
+    expect(unmetRequirements(root, 'refute', refute, all)).toEqual([]);
+  });
+
+  it('only waits on adapter-less workspaces for the stages they take part in', () => {
+    const root = makeFleet(undefined, false);
+    approve(root, 'file-review');
+    approve(root, 'discovery', ['svc/a', 'svc/b']); // adapter-less has no discovery stage
+    const all = listWorkspaces(root);
+    const sel = selectWorkspaces('discovery-judgment', all).selected;
+    expect(unmetRequirements(root, 'discovery-judgment', sel, all)).toEqual([]);
+  });
+
+  it('an unapplied merge does not count for a stage that has an apply step', () => {
+    const root = makeFleet(undefined, false);
+    j(join(root, '.claude/cqa/fleet/judgment.merged.json'), { stage: 'judgment', at: '', applied: false, workspaces: ['svc/a'] });
+    expect(isMerged(root, 'judgment', 'svc/a')).toBe(false);
+    approve(root, 'judgment');
+    expect(isMerged(root, 'judgment', 'svc/a')).toBe(true);
+  });
+
+  it('re-planning a stage invalidates that workspace\'s earlier merge', () => {
+    const root = makeFleet();
+    expect(isMerged(root, 'judgment', 'svc/a')).toBe(true);
+    planStage(root, 'judgment', { prepare: noPrepare, only: ['svc/a'] });
+    expect(isMerged(root, 'judgment', 'svc/a')).toBe(false);
+    expect(isMerged(root, 'judgment', 'svc/b')).toBe(true);
+  });
+
+  it('a successful merge records the workspaces and the overview shows it', () => {
+    const root = makeFleet(undefined, false);
+    approve(root, 'file-review');
+    approve(root, 'discovery', ['svc/a', 'svc/b']);
+    const tf = planStage(root, 'discovery-judgment', { prepare: noPrepare });
+    for (const p of tf.tasks.flatMap((t) => t.parts)) j(p.outputPath, verdictsFor(read(p.inputPath).map((x: any) => x.id)));
+    mergeStage(root, 'discovery-judgment', { apply: true, run: () => 'ok\n' });
+    const row = overviewStages(root).find((r) => r.stage === 'discovery-judgment')!;
+    expect(row).toMatchObject({ planned: true, applies: 3, merged: 3 });
+    expect(row.tasksDone).toBe(row.tasksTotal);
+    expect(overviewStages(root).find((r) => r.stage === 'holistic')).toMatchObject({ planned: false, merged: 0 });
+  });
+});
+
+function withFileReviewAndUnits(root: string) {
+  const batches = (ids: string[][]) => ({ batches: ids.map((files, i) => ({ batchId: `files-00${i + 1}`, files })), fileCount: ids.flat().length });
+  j(join(root, 'svc/a/.claude/cqa/file-review-input.json'), batches([['a1.js', 'a2.js'], ['a3.js']]));
+  j(join(root, 'svc/b/.claude/cqa/file-review-input.json'), batches([['b1.js']]));
+  j(join(root, 'tools/g/.claude/cqa/file-review-input.json'), batches([['g1.js', 'g2.js', 'g3.js']]));
+  const unit = (id: string, n: number) => ({ id, files: Array.from({ length: n }, (_, i) => `${id}-${i}.js`) });
+  j(join(root, 'svc/a/.claude/cqa/manifest.json'), { stack: 'aws-lambda-cdk', workUnits: [unit('unit-001', 3), unit('unit-002', 30), unit('unit-003', 2)] });
+  j(join(root, 'svc/b/.claude/cqa/manifest.json'), { stack: 'aws-lambda-cdk', workUnits: [unit('unit-001', 4)] });
+  j(join(root, 'tools/g/.claude/cqa/manifest.json'), { stack: 'generic', workUnits: [unit('all-files', 3)] });
+}
+
+describe('file-review (batches)', () => {
+  const batchOut = (id: string, files: string[], extra: object = {}) => ({ batchId: id, reviewed: files, findings: [], ...extra });
+
+  it('plans every batch of every workspace, adapter-less included, and packs by file count', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    const tf = planStage(root, 'file-review', { prepare: noPrepare });
+    const parts = tf.tasks.flatMap((t) => t.parts);
+    expect(parts.map((p) => `${p.workspace}:${p.chunkId}`).sort()).toEqual(['svc/a:files-001', 'svc/a:files-002', 'svc/b:files-001', 'tools/g:files-001']);
+    expect(tf.tasks.every((t) => t.items <= 16)).toBe(true);
+    expect(parts.find((p) => p.workspace === 'svc/a' && p.chunkId === 'files-001')!.outputPath).toMatch(/files[\\/]files-001\.findings\.json$/);
+    expect(tf.tasks.length).toBeLessThan(parts.length); // small batches share a dispatch
+  });
+
+  it('leaves out batches that already have a readable output, so a re-plan resumes', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    j(join(root, 'svc/a/.claude/cqa/files/files-001.findings.json'), batchOut('files-001', ['a1.js', 'a2.js']));
+    const tf = planStage(root, 'file-review', { prepare: noPrepare });
+    expect(tf.alreadyDone).toBe(1);
+    expect(tf.tasks.flatMap((t) => t.parts).map((p) => `${p.workspace}:${p.chunkId}`)).not.toContain('svc/a:files-001');
+    expect(planStage(root, 'file-review', { prepare: noPrepare, reset: true }).alreadyDone).toBe(0);
+  });
+
+  it('fails the merge naming a file the agent silently skipped, and applies nothing', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    const tf = planStage(root, 'file-review', { prepare: noPrepare });
+    for (const p of tf.tasks.flatMap((t) => t.parts)) {
+      const files = read(p.inputPath).batches.find((b: any) => b.batchId === p.chunkId).files as string[];
+      j(p.outputPath, batchOut(p.chunkId, p.workspace === 'tools/g' ? files.slice(0, 2) : files)); // drop g3.js
+    }
+    const ran: string[] = [];
+    const reports = mergeStage(root, 'file-review', { apply: true, run: (s) => (ran.push(s), 'ok') });
+    const g = reports.find((r) => r.workspace === 'tools/g')!;
+    expect(g.ok).toBe(false);
+    expect(g.lines.join(' ')).toMatch(/missing from "reviewed".*g3\.js/);
+    expect(reports.filter((r) => r.ok).map((r) => r.workspace).sort()).toEqual(['svc/a', 'svc/b']);
+    expect(ran.length).toBe(2); // validate-ai-output ran only for the two clean workspaces
+    expect(isMerged(root, 'file-review', 'tools/g')).toBe(false);
+    expect(isMerged(root, 'file-review', 'svc/a')).toBe(true);
+  });
+
+  it('runs validate-ai-output with --fix as the post-merge step', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    const tf = planStage(root, 'file-review', { prepare: noPrepare, only: ['svc/b'] });
+    for (const p of tf.tasks.flatMap((t) => t.parts)) j(p.outputPath, batchOut(p.chunkId, ['b1.js']));
+    const calls: string[][] = [];
+    mergeStage(root, 'file-review', { apply: true, run: (s, d, ...extra) => (calls.push([s, ...extra]), 'ok') });
+    expect(calls).toEqual([['validate-ai-output.ts', 'files', '--fix']]);
+  });
+});
+
+describe('discovery (units)', () => {
+  const unitOut = (id: string, extra: object = {}) => ({ unitId: id, summary: 'does a thing', findings: [], ...extra });
+
+  it('plans one entry per work unit of matched workspaces only, weighting small units lightly', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    approve(root, 'file-review');
+    const tf = planStage(root, 'discovery', { prepare: noPrepare });
+    const parts = tf.tasks.flatMap((t) => t.parts);
+    expect(parts.map((p) => `${p.workspace}:${p.chunkId}`).sort()).toEqual(['svc/a:unit-001', 'svc/a:unit-002', 'svc/a:unit-003', 'svc/b:unit-001']);
+    expect(parts.some((p) => p.workspace === 'tools/g')).toBe(false); // adapter-less has no discovery
+    expect(parts.find((p) => p.chunkId === 'unit-002')!.count).toBe(30);
+    expect(parts.find((p) => p.chunkId === 'unit-003')!.count).toBe(20); // floor: at most two small units per dispatch
+    expect(parts.find((p) => p.chunkId === 'unit-002')!.outputPath).toMatch(/units[\\/]unit-002\.findings\.json$/);
+  });
+
+  it('refuses to plan before file review has been merged', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    expect(() => planStage(root, 'discovery', { prepare: noPrepare })).toThrow(/file-review/);
+  });
+
+  it('rejects a unit whose id or summary is wrong, then runs validate and merge-discovery when clean', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    approve(root, 'file-review');
+    const tf = planStage(root, 'discovery', { prepare: noPrepare });
+    for (const p of tf.tasks.flatMap((t) => t.parts)) {
+      const bad = p.workspace === 'svc/b' ? { unitId: 'unit-099', summary: '' } : {};
+      j(p.outputPath, unitOut(p.chunkId, bad));
+    }
+    const calls: string[] = [];
+    const reports = mergeStage(root, 'discovery', { apply: true, run: (s, d, ...e) => (calls.push([s, ...e].join(' ')), 'ok') });
+    const b = reports.find((r) => r.workspace === 'svc/b')!;
+    expect(b.ok).toBe(false);
+    expect(b.lines.join(' ')).toMatch(/unitId is "unit-099"/);
+    expect(b.lines.join(' ')).toMatch(/missing unit summary/);
+    const a = reports.find((r) => r.workspace === 'svc/a')!;
+    expect(a.ok).toBe(true);
+    expect(calls).toEqual(['validate-ai-output.ts units --fix', 'merge-discovery.ts']);
+    expect(isMerged(root, 'discovery', 'svc/a')).toBe(true);
+    expect(isMerged(root, 'discovery', 'svc/b')).toBe(false);
+  });
+
+  it('writes prompts that name the unit, its list, the briefs and the playbooks', () => {
+    const root = makeFleet(undefined, false);
+    withFileReviewAndUnits(root);
+    approve(root, 'file-review');
+    const tf = planStage(root, 'discovery', { prepare: noPrepare });
+    const prompt = buildPrompt(root, 'discovery', tf.tasks[0]);
+    expect(prompt).toMatch(/DISCOVERY\.md/);
+    expect(prompt).toMatch(/work unit unit-00\d/);
+    expect(prompt).toMatch(/version-brief\.json/);
+    expect(prompt).toMatch(/do not repeat them/);
+    const review = buildPrompt(root, 'file-review', (planStage(root, 'file-review', { prepare: noPrepare, ignoreOrder: true }).tasks[0]));
+    expect(review).toMatch(/FILE_REVIEW\.md/);
+    expect(review).toMatch(/DISCOVERY\.md/); // the stack's "Look for" list
+    expect(review).toMatch(/silently skipped/);
+  });
+});
+
+describe('bootstrapPrompt', () => {
+  it('is short, and tells the agent exactly which command prints its real prompt', () => {
+    const root = makeFleet();
+    const tf = planStage(root, 'discovery-judgment', { prepare: noPrepare });
+    const id = tf.tasks[0].taskId;
+    const { bootstrapPrompt } = require('../fleet');
+    const boot = bootstrapPrompt(root, 'discovery-judgment', id);
+    expect(boot).toContain(`prompt discovery-judgment ${id}`);
+    expect(boot).toContain('fleet.ts');
+    expect(require('node:path').isAbsolute(boot.match(/tsx "([^"]+fleet\.ts)"/)![1])).toBe(true);
+    expect(boot.length).toBeLessThan(buildPrompt(root, 'discovery-judgment', tf.tasks[0]).length);
+    expect(boot.length).toBeLessThan(700);
   });
 });

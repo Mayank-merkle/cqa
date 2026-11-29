@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { estimateFleet, estimateOneLine } from './estimate';
 import { join, relative, sep } from 'node:path';
 import { detectWorkspaces, detectVersions } from './config';
 import { enumerate } from './enumerate';
@@ -392,7 +393,8 @@ export function runMonorepoScan(repoRoot: string): MonorepoManifest {
   const totalFileBatches = workspaces.reduce((n, w) => n + (w.fileReviewBatches ?? 0), 0);
   const totalFiles = workspaces.reduce((n, w) => n + (w.fileReviewFiles ?? 0), 0);
   const genericFiles = workspaces.filter((w) => !w.adapterId).reduce((n, w) => n + (w.fileReviewFiles ?? 0), 0);
-  console.log(`[cqa] per-file review (Step 3.7) will cover ${totalFiles} files in ${totalFileBatches} subagent batches across all workspaces (${genericFiles} of those files are in adapter-less workspaces: per-file review only, no judgment/scoring)`);
+  console.log(`[cqa] per-file review (Step 3.7) will cover ${totalFiles} files in ${totalFileBatches} subagent batches across all workspaces (${genericFiles} of those files are in adapter-less workspaces: per-file review and judgment of its findings, but no scoring or own report)`);
+  console.log(`[cqa] ${estimateOneLine(estimateFleet(workspaces))}`);
   console.log(`[cqa] duplication: ${duplicationSummary.clusters} cluster(s) of ${duplicationSummary.minLines}+ lines (${duplicationSummary.crossWorkspaceClusters} cross-workspace, ${duplicationSummary.withinWorkspaceClusters} within one workspace), ~${duplicationSummary.duplicatedLines} removable lines; ${duplication.length} raw pairwise block(s)`);
   console.log(`[cqa] cross-service edges: ${crossService.length}`);
   console.log(`[cqa] dependency drift: ${dependencyDrift.length} package(s) at inconsistent versions across workspaces`);

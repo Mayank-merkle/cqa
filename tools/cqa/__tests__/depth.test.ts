@@ -199,3 +199,49 @@ describe('skipped collectors are listed under "Not measured"', () => {
     expect(skippedCollectorNotes([{ id: 'eslint', ran: true }])).toEqual([]);
   });
 });
+
+describe('Phase B cost estimate', () => {
+  const { estimateFleet, renderEstimate, estimateOneLine, MEASURED } = require('../estimate');
+  const ws = (over: object) => ({ adapterId: 'aws-lambda-cdk', workUnits: 1, candidates: 0, fileReviewFiles: 0, ...over });
+
+  it('prices each stage from the measured per-item costs', () => {
+    const e = estimateFleet([ws({ workUnits: 4, candidates: 10, fileReviewFiles: 20 })]);
+    const by = Object.fromEntries(e.stages.map((s: any) => [s.stage, s.tokens]));
+    expect(by['per-file review']).toBe(20 * MEASURED.fileReviewTokensPerFile);
+    expect(by['discovery']).toBe(4 * MEASURED.discoveryTokensPerUnit);
+    expect(by['static judgment']).toBe(10 * MEASURED.judgmentTokensPerCandidate);
+    expect(by['holistic']).toBe(MEASURED.holisticTokensPerWorkspace); // 4 units: full depth
+    expect(by['fleet synthesis']).toBe(0); // one workspace: no fleet pass
+    expect(e.totalTokens).toBe(e.stages.reduce((n: number, s: any) => n + s.tokens, 0));
+  });
+
+  it('skips reconciliation, holistic and refutation for light workspaces', () => {
+    const e = estimateFleet([ws({ workUnits: 1, fileReviewFiles: 5 }), ws({ workUnits: 2, fileReviewFiles: 5 })]);
+    const by = Object.fromEntries(e.stages.map((s: any) => [s.stage, s.tokens]));
+    expect(by['reconciliation'] + by['holistic'] + by['refutation']).toBe(0);
+    expect(e.lightDepth).toBe(2);
+    expect(e.fullDepth).toBe(0);
+  });
+
+  it('includes adapter-less workspaces in file review and finding judgment, not in discovery', () => {
+    const e = estimateFleet([ws({ workUnits: 3, fileReviewFiles: 10 }), { adapterId: null, fileReviewFiles: 20 }]);
+    const by = Object.fromEntries(e.stages.map((s: any) => [s.stage, s.tokens]));
+    expect(by['per-file review']).toBe(30 * MEASURED.fileReviewTokensPerFile);
+    expect(by['discovery']).toBe(3 * MEASURED.discoveryTokensPerUnit);
+    const findings = Math.round(10 * MEASURED.findingsPerMatchedFile + 20 * MEASURED.findingsPerGenericFile);
+    expect(by['discovery-judgment']).toBe(findings * MEASURED.discoveryJudgmentTokensPerFinding);
+  });
+
+  it('gives a wide range around the central figure and says what it is based on', () => {
+    const e = estimateFleet([ws({ workUnits: 3, candidates: 5, fileReviewFiles: 40 })]);
+    expect(e.usd.low).toBeLessThan(e.usd.central);
+    expect(e.usd.high).toBeGreaterThan(e.usd.central);
+    expect(e.usd.central).toBeCloseTo((e.totalTokens * 3.6) / 1e6, 1);
+    expect(renderEstimate(e)).toMatch(/planning figure, not a quote/);
+    expect(estimateOneLine(e)).toMatch(/Phase B estimate: ~\d+\.\dM tokens/);
+  });
+
+  it('handles an empty fleet', () => {
+    expect(estimateFleet([]).totalTokens).toBe(0);
+  });
+});
