@@ -3,7 +3,7 @@
     "context7": {
       "type": "http",
       "url": "https://mcp.context7.com/mcp",
-      "headersHelper": "node tools/cqa/context7-headers.js"
+      "headersHelper": "node \"${CLAUDE_PLUGIN_ROOT}/tools/cqa/context7-headers.js\""
     }
   }
 }
