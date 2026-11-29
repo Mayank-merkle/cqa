@@ -14,11 +14,18 @@ works internally.
 
 ## Supported stacks
 
-Currently: **Next.js (App Router)**. See `tools/cqa/config.ts` — it's a
-registry of stack adapters, so adding support for another stack doesn't
-require touching the rest of the pipeline. Check `tools/cqa/PLAN.md`'s
-"Scope of this delivery" section for what's planned next (an AWS
-Lambda/AppSync adapter) and what's explicitly still a TODO.
+| Stack | Adapter | Detected by |
+|---|---|---|
+| Next.js (App Router) + Contentful | `next-contentful` | `next` dependency |
+| AWS Lambda / AppSync / CDK services | `aws-lambda-cdk` | `cdk.json`, CDK or Lambda deps |
+| AEM Edge Delivery Services / xwalk | `aem-eds` | `scripts/aem.js` + `blocks/` |
+
+Monorepos and multi-service repos (for example an AppSync/Lambda/CDK fleet) are
+supported: every workspace is discovered and reviewed, adapter-matched or not,
+and the run ends with a system-level report covering cross-service findings and
+duplication. See `tools/cqa/config.ts` for the adapter registry; adding another
+stack doesn't require touching the rest of the pipeline. `tools/cqa/PLAN.md`
+lists what is still a TODO, and `tools/cqa/README.md` has per-adapter details.
 
 ## Install
 
