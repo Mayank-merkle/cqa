@@ -258,24 +258,27 @@ way, with less grounding for that package.
 
 ### How do I give this project my own Context7 API key?
 
-Context7 is wired up as a project-scoped MCP server in `.mcp.json` (checked
-into the repo, so it applies automatically to anyone working in this
-project — not something each person has to configure in their own user-level
-Claude Code settings). Authentication is handled by
-`tools/cqa/context7-headers.js`, which Claude Code runs fresh on every
-connection (declared as that server's `headersHelper`) and reads the key
-from, in order:
+Context7 is declared as an MCP server in the plugin's `.mcp.json`. See
+[`CONTEXT7.md`](CONTEXT7.md) for the full architecture. Authentication is
+handled by `tools/cqa/context7-headers.js`, which Claude Code runs fresh on
+every connection (the server's `headersHelper`) and which reads the key from,
+in order:
 
-1. a `CONTEXT7_API_KEY` environment variable, if already set in your shell, or
-2. a `.env` file at the repo root (gitignored — never commit it; copy
-   `env.example` to `.env` and fill in your key there).
+1. a `CONTEXT7_API_KEY` environment variable, then
+2. `.env.local`, then `.env`, at the root of the plugin directory.
 
-If neither is present, the script prints an empty header set and exits 0
-rather than failing the connection — Context7 still works, just at the
-free-tier rate limit (see the next question for why that's rarely a real
-constraint). No one needs to touch `.mcp.json` or their own
-`~/.claude.json` to get grounded version briefs; dropping a `.env` file
-locally is enough.
+**Installed as a plugin, treat the key as unsupported and expect the free
+tier.** Claude Code strips credential-looking variables (names containing
+`KEY`, `TOKEN`, `SECRET` and similar) from the environment of a plugin's
+header helper, so a shell `CONTEXT7_API_KEY` will most likely not reach it.
+The installed plugin directory is replaced on every version update, so a
+`.env` placed there does not survive. The key only works when you run CQA from a
+clone of this repo (`claude --plugin-dir <clone>`) with a `.env` at its root.
+That behaviour comes from Claude Code's docs and has not been tested here.
+
+With no key the script prints an empty header set and exits 0 rather than
+failing the connection. Context7 still works at the free-tier rate limit (see
+the next question for why that's rarely a real constraint).
 
 ### Why does Context7 need live network access / an API key instead of a local cache of docs for known versions?
 

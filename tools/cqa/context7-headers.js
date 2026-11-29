@@ -1,4 +1,4 @@
-// Supplies the Context7 Authorization header for the project-scoped MCP
+// Supplies the Context7 Authorization header for the plugin-declared MCP
 // server declared in ../../.mcp.json. Checked into the repo so Context7
 // grounding (VERSION_BRIEF.md) works for anyone who clones this project —
 // each person supplies their own key, never committed:
