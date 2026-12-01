@@ -287,11 +287,18 @@ before citing these figures as current.
   have a good open equivalent and would stay uncovered unless custom regex
   rules are written for the ones that matter most. Not started — no
   collector, no rule mapping, no decision on which `sonarjs` rules to enable.
-- TODO: custom Next.js/React-specific pattern rules — a separate idea from
+- PARTLY DONE: Next.js/React-specific pattern rules — a separate idea from
   the Sonar-coverage item above, not a replacement for it: rules that catch
   this stack's own foot-guns (patterns Sonar never covered because it has no
-  Next.js/React-specific ruleset at all). Not started — no concrete rule
-  list drafted yet.
+  Next.js/React-specific ruleset at all). `patterns.ts` already ships a small
+  set for the `next-contentful` adapter (`next.public-secret-env`,
+  `next.raw-img-tag`, `next.legacy-data-fetching`,
+  `next.next-head-in-app-router`, `react.dangerously-set-inner-html`,
+  `contentful.public-token`). What does not exist is anything that needs an
+  AST: missing `useEffect` cleanup or dependencies, `'use server'` on a
+  non-action. Today the AI review is what finds those (see the real examples
+  in the demo deck), so an AST rule set is an optimisation, not a gap in
+  coverage.
 - TODO: `report.ts` test coverage gap — `testCoverageHtml` and
   `storybookGapsHtml` (the two rendering functions added for the TestCoverage
   dimension) have zero tests. Worth closing given this exact file has already
@@ -300,3 +307,43 @@ before citing these figures as current.
   live visual verification, not unit tests — the existing `report.test.ts`
   pattern (fixture in, assert key strings/classes present in the HTML out)
   extends to these two functions the same way.
+
+## 6. Roadmap
+
+CQA's purpose is ongoing visibility of the code quality we deliver, for
+internal and external (client) reporting, and for maintenance. The roadmap
+follows from that.
+
+**v1 (working now)** — a full baseline per run. Adapters for Next.js +
+Contentful, AWS Lambda/AppSync/CDK and AEM Edge Delivery; monorepo and
+multi-service repos (every workspace reviewed, then a system report with
+cross-service links and duplication); every file reviewed, with judgment,
+reconciliation and refutation passes; a cost estimate before any AI spend and a
+spend cap.
+
+**Immediate next — harden, iterate, tune per project.** Pilot on real projects,
+collect feedback on findings, and fix what the pilots show. The main new
+capability is project-level feedback: when a finding is judged not relevant,
+record that, with the reason, and later runs of that project take it into
+account. Example: a finding that asks for hand sanitisation of rich text in a
+project that renders it through the Contentful component, which already handles
+it. Each such correction makes CQA more accurate for that project. Not designed
+yet: where the feedback lives (likely a file in the project, alongside the
+project-docs brief that already lets documented rationale override a finding),
+and how the judgment pass consumes it.
+
+**v2 — incremental reporting.** Keep the previously completed run. A new run
+refers to it, checks which earlier findings have been fixed, and scans only
+what changed since the last run, using git history to find the changed files,
+instead of repeating a full baseline. Needs: a stable identity for a finding
+across runs (the pipeline already assigns stable ids; the matching rule across
+code movement is the open question), a recorded commit for each run, and a
+report that shows fixed, new and still-open findings. Not started.
+
+**v3 — pull-request level.** Review the change in a pull request as it is
+raised, building on v2's changed-files scan. Potential, not committed. Needs
+v2 first, plus a cost and latency budget per PR that is far below a baseline.
+
+**Backlog, not scheduled:** SonarQube-style rule coverage via
+`eslint-plugin-sonarjs` (see section 5); AST-based Next.js/React rules (the AI
+review covers these today); redaction for reports shared outside the team.

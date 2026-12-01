@@ -25,7 +25,7 @@ supported: every workspace is discovered and reviewed, adapter-matched or not,
 and the run ends with a system-level report covering cross-service findings and
 duplication. See `tools/cqa/config.ts` for the adapter registry; adding another
 stack doesn't require touching the rest of the pipeline. `tools/cqa/PLAN.md`
-lists what is still a TODO, and `tools/cqa/README.md` has per-adapter details.
+lists what is still a TODO, and `tools/cqa/README.md` has per-adapter details. Section 6 of `tools/cqa/PLAN.md` is the roadmap (incremental runs, then pull-request level).
 
 ## Install
 
